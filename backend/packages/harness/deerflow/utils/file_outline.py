@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 #
 # Chinese headings (第三节...) are already captured as standard # headings
 # by pymupdf4llm, so they don't need this pattern.
-_BOLD_HEADING_RE = re.compile(r"^\*\*((ITEM|PART|SECTION|SCHEDULE|EXHIBIT|APPENDIX|ANNEX|CHAPTER)\b[A-Z0-9 .,\-]*)\*\*\s*$")
+_BOLD_HEADING_RE = re.compile(r"^ {0,3}\*\*((ITEM|PART|SECTION|SCHEDULE|EXHIBIT|APPENDIX|ANNEX|CHAPTER)\b[A-Z0-9 .,\-]*)\*\*\s*$")
 
 # Regex for split-bold headings produced by pymupdf4llm when a heading spans
 # multiple text spans in the PDF (e.g. section number and title are separate spans).
@@ -30,7 +30,7 @@ _BOLD_HEADING_RE = re.compile(r"^\*\*((ITEM|PART|SECTION|SCHEDULE|EXHIBIT|APPEND
 #      **1** **概述** or accented words (negative lookahead instead of [A-Za-z])
 #   4. At most two additional blocks (four total) with [^*]+ (no * inside) to keep
 #      the regex linear and avoid ReDoS on attacker-controlled content
-_SPLIT_BOLD_HEADING_RE = re.compile(r"^\*\*[\dA-Z][\d\.]*\*\*\s+\*\*(?!\d[\d\s.,\-–—/:()%]*\*\*)[^*]+\*\*(?:\s+\*\*[^*]+\*\*){0,2}\s*$")
+_SPLIT_BOLD_HEADING_RE = re.compile(r"^ {0,3}\*\*[\dA-Z][\d\.]*\*\*\s+\*\*(?!\d[\d\s.,\-–—/:()%]*\*\*)[^*]+\*\*(?:\s+\*\*[^*]+\*\*){0,2}\s*$")
 
 # Maximum number of outline entries injected into the agent context.
 # Keeps prompt size bounded even for very long documents.
@@ -107,6 +107,8 @@ def extract_outline(md_path: Path) -> list[dict]:
        pymupdf4llm emits these when the section number and title text are
        separate spans in the underlying PDF (common in academic papers).
 
+    All styles allow at most three leading spaces; indented code is excluded.
+
     Args:
         md_path: Path to the .md file.
 
@@ -150,14 +152,14 @@ def extract_outline(md_path: Path) -> list[dict]:
                         outline.append({"title": _truncate_outline_text(title, _OUTLINE_TITLE_MAX_CHARS), "line": lineno})
 
                 # Style 2: single bold block with SEC structural keyword
-                elif m := _BOLD_HEADING_RE.match(stripped):
+                elif m := _BOLD_HEADING_RE.match(line):
                     title = m.group(1).strip()
                     if title:
                         outline.append({"title": _truncate_outline_text(title, _OUTLINE_TITLE_MAX_CHARS), "line": lineno})
 
                 # Style 3: split-bold heading — **<num>** **<title>**
                 # Regex already enforces max 4 blocks and non-numeric second block.
-                elif _SPLIT_BOLD_HEADING_RE.match(stripped):
+                elif _SPLIT_BOLD_HEADING_RE.match(line):
                     title = " ".join(re.findall(r"\*\*([^*]+)\*\*", stripped))
                     if title:
                         outline.append({"title": _truncate_outline_text(title, _OUTLINE_TITLE_MAX_CHARS), "line": lineno})
