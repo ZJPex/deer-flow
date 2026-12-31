@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .filters import matches_filters, validate_min_confidence
 from .paths import retrieval_index_directory
 
 logger = logging.getLogger(__name__)
@@ -314,6 +315,7 @@ class FTS5Retrieval:
         scope_user: str | None = None,
         scope_agent: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
         top_k: int = 5,
     ) -> list[dict[str, Any]]:
         """FTS5 BM25 search with category and scope filtering.
@@ -323,6 +325,7 @@ class FTS5Retrieval:
         """
         import time
 
+        validate_min_confidence(min_confidence)
         _t0 = time.perf_counter()
         if not query or not query.strip() or top_k <= 0:
             logger.debug("FTS5Retrieval.search: skipped (empty/invalid) query=%r top_k=%d", query, top_k)
@@ -349,7 +352,7 @@ class FTS5Retrieval:
         )
 
         # Try search
-        results = self._execute_search(fts5_query, scope_user, scope_agent, category, top_k)
+        results = self._execute_search(fts5_query, scope_user, scope_agent, category, top_k, min_confidence)
         if results is not None:
             logger.debug(
                 "FTS5Retrieval.search: strategy=%r returned %d results in %.1fms",
@@ -364,7 +367,7 @@ class FTS5Retrieval:
             fallback = _build_fallback_query(query)
             if fallback and fallback != fts5_query:
                 logger.debug("FTS5Retrieval.search: advanced syntax failed, retrying with tokenized fts5_query=%r", fallback)
-                results = self._execute_search(fallback, scope_user, scope_agent, category, top_k)
+                results = self._execute_search(fallback, scope_user, scope_agent, category, top_k, min_confidence)
                 if results is not None:
                     logger.debug(
                         "FTS5Retrieval.search: tokenized fallback returned %d results in %.1fms",
@@ -386,6 +389,7 @@ class FTS5Retrieval:
         scope_agent: str | None,
         category: str | None,
         top_k: int,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]] | None:
         """Execute FTS5 query. Return None on syntax error."""
         if not fts5_query:
@@ -403,6 +407,10 @@ class FTS5Retrieval:
         if category:
             conditions.append("category = ?")
             params.append(category)
+
+        if min_confidence is not None:
+            conditions.append("CAST(confidence AS REAL) >= ?")
+            params.append(min_confidence)
 
         where_clause = " AND ".join(conditions)
 
@@ -561,6 +569,8 @@ class FTS5RetrievalAdapter:
     overwriting each other.
     """
 
+    supports_min_confidence = True
+
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self._engine = FTS5Retrieval(db_path)
 
@@ -625,6 +635,8 @@ class FTS5RetrievalAdapter:
             raise ValueError(f"unsupported FTS5 retrieval mode: {mode}")
 
         filters = filters or {}
+        min_confidence = filters.get("min_confidence")
+        validate_min_confidence(min_confidence)
         category = filters.get("category")
         if category is not None and not isinstance(category, str):
             raise ValueError("retrieval category filter must be a string")
@@ -638,12 +650,13 @@ class FTS5RetrievalAdapter:
                 scope_user=scope_user,
                 scope_agent=scope_agent,
                 category=category,
+                min_confidence=min_confidence,
                 top_k=per_scope_limit,
             ):
                 fact = dict(candidate)
                 score = float(fact.pop("score", 0.0))
                 bm25_score = float(fact.pop("bm25_score", 0.0))
-                if any(fact.get(key) != value for key, value in filters.items()):
+                if not matches_filters(fact, filters):
                     continue
                 results.append(
                     {

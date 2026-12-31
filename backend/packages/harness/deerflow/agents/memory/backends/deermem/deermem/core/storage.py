@@ -33,6 +33,7 @@ import yaml
 
 from ..config import DeerMemConfig
 from .eviction import FactEvictionDecision
+from .filters import matches_filters, validate_min_confidence
 from .paths import (
     DEFAULT_AGENT_BUCKET,
     agent_eviction_audit_path,
@@ -2050,6 +2051,13 @@ class FileMemoryStorage(MemoryStorage):
         self._retrieval.remove(fact_id, scope=copy.deepcopy(scope))
         return True
 
+    def validate_search_filters(self, filters: dict[str, Any] | None) -> None:
+        """Reject unsupported confidence filters before index warm-up or search."""
+        min_confidence = (filters or {}).get("min_confidence")
+        validate_min_confidence(min_confidence)
+        if min_confidence is not None and self._retrieval is not None and not getattr(self._retrieval, "supports_min_confidence", False):
+            raise NotImplementedError(f"retrieval adapter {type(self._retrieval).__name__} does not support min_confidence")
+
     def search_facts(
         self,
         query: str,
@@ -2059,6 +2067,7 @@ class FileMemoryStorage(MemoryStorage):
         mode: str = "hybrid",
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        self.validate_search_filters(filters)
         if self._retrieval is not None:
             requested_keys = {self._cache_key(self._scope_kwargs(scope).get("agent_name"), user_id=self._scope_kwargs(scope).get("user_id")) for scope in scopes}
             with self._cache_lock:
@@ -2107,7 +2116,7 @@ class FileMemoryStorage(MemoryStorage):
             # The ranking covers the whole scope, so read the complete scope
             # rather than a list_facts page.
             for fact in self.load(**self._scope_kwargs(scope)).get("facts", []):
-                if filters and not all(key in fact and fact.get(key) == value for key, value in filters.items()):
+                if not matches_filters(fact, filters):
                     continue
                 content = fact.get("content")
                 if isinstance(content, str) and query_lower in content.lower():

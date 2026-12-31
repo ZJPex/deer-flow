@@ -311,7 +311,10 @@ class Mem0Manager(MemoryManager):
         user_id: str | None = None,
         agent_name: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
+        if min_confidence is not None:
+            raise NotImplementedError(f"memory backend {type(self).__name__} does not support min_confidence")
         filters = _build_filters(user_id=user_id, agent_name=agent_name)
         if filters is None:
             return []

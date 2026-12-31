@@ -18,6 +18,7 @@ overrides those ops (DeerMem does; noop inherits the raises -> errors).
 
 import json
 import logging
+import math
 
 from langchain.tools import tool
 
@@ -52,6 +53,7 @@ def memory_search_tool(
     query: str,
     category: str | None = None,
     limit: int = 10,
+    min_confidence: float | None = None,
 ) -> str:
     """Search existing facts by natural language query.
 
@@ -64,6 +66,8 @@ def memory_search_tool(
         category: Optional category filter (e.g. "preference", "correction",
             "context"). Only facts with this exact category are returned.
         limit: Maximum results to return (default 10).
+        min_confidence: Optional inclusive minimum fact confidence, 0.0-1.0.
+            Applied before the result limit; unsupported backends return an error.
 
     Returns:
         JSON string with "results" (list of fact objects) and "count".
@@ -71,12 +75,21 @@ def memory_search_tool(
     """
     agent_name, user_id = _resolve_scope(runtime)
     try:
-        results = get_memory_manager().search(
+        if min_confidence is not None and (not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1):
+            return json.dumps({"error": "min_confidence must be finite and between 0 and 1"})
+        manager = get_memory_manager()
+        search_filters = {}
+        if min_confidence is not None:
+            if not getattr(manager, "supports_min_confidence", False):
+                return json.dumps({"error": f"memory backend {type(manager).__name__} does not support min_confidence"})
+            search_filters["min_confidence"] = min_confidence
+        results = manager.search(
             query,
             top_k=limit,
             user_id=user_id,
             agent_name=agent_name,
             category=category,
+            **search_filters,
         )
         return json.dumps({"results": results, "count": len(results)}, ensure_ascii=False)
     except Exception as exc:

@@ -33,6 +33,7 @@ from deerflow.agents.memory.manager import MemoryConflictError, MemoryCorruption
 
 from .deermem.config import DeerMemConfig
 from .deermem.core.eviction import EVICTION_POLICY_HYBRID_V1
+from .deermem.core.filters import matches_filters, validate_min_confidence
 from .deermem.core.llm import build_llm
 from .deermem.core.message_processing import (
     SIGNAL_NAMES,
@@ -111,6 +112,7 @@ class DeerMem(MemoryManager):
     # for tool mode). Backends without real search inherit the False default and
     # cannot be used with mode="tool".
     supports_search: ClassVar[bool] = True
+    supports_min_confidence: ClassVar[bool] = True
     supports_agent_scoped_management: ClassVar[bool] = True
 
     def model_post_init(self, __context: Any) -> None:
@@ -361,6 +363,7 @@ class DeerMem(MemoryManager):
         user_id: str | None = None,
         agent_name: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         """Search through the configured retrieval adapter.
 
@@ -371,6 +374,7 @@ class DeerMem(MemoryManager):
         strategy ranks every fact in scope (adapter-free, deterministic) and
         may return related facts without a literal substring match.
         """
+        validate_min_confidence(min_confidence)
         if not query or not query.strip() or top_k <= 0:
             return []
         resolved_agent_name = _resolve_agent_name(agent_name)
@@ -381,15 +385,17 @@ class DeerMem(MemoryManager):
                 user_id=user_id,
                 agent_name=resolved_agent_name,
                 category=category,
+                min_confidence=min_confidence,
             )
         else:
-            indexed = self._fts5_search(query, top_k=top_k, user_id=user_id, agent_name=resolved_agent_name, category=category)
+            indexed = self._fts5_search(query, top_k=top_k, user_id=user_id, agent_name=resolved_agent_name, category=category, min_confidence=min_confidence)
             results = indexed or self._substring_search(
                 query,
                 top_k=top_k,
                 user_id=user_id,
                 agent_name=resolved_agent_name,
                 category=category,
+                min_confidence=min_confidence,
             )
         if results and (self._config.fact_eviction_policy == EVICTION_POLICY_HYBRID_V1 or self._config.fact_eviction_shadow_enabled):
             try:
@@ -412,11 +418,16 @@ class DeerMem(MemoryManager):
         user_id: str | None,
         agent_name: str | None,
         category: str | None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         """Return adapter results in the public fact shape (compatibility helper)."""
         agent_name = _resolve_agent_name(agent_name)
         search_facts = getattr(self._storage, "search_facts", None)
         scopes = [{"userId": user_id, "agentName": agent_name}]
+        filters = {"category": category} if category else {}
+        if min_confidence is not None:
+            filters["min_confidence"] = min_confidence
+            self._storage.validate_search_filters(filters)
         try:
             self._ensure_retrieval_scopes(scopes)
             indexed = (
@@ -425,11 +436,15 @@ class DeerMem(MemoryManager):
                     scopes=scopes,
                     top_k=top_k,
                     mode="hybrid",
-                    filters={"category": category} if category else None,
+                    filters=filters or None,
                 )
                 if callable(search_facts)
                 else []
             )
+        except NotImplementedError:
+            if min_confidence is not None:
+                raise
+            indexed = []
         except Exception:
             logger.exception("Memory retrieval adapter failed; using substring fallback")
             indexed = []
@@ -446,10 +461,15 @@ class DeerMem(MemoryManager):
         user_id: str | None,
         agent_name: str | None,
         category: str | None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         query_lower = query.strip().lower()
         memory_data = _call_backend(lambda: self._updater.get_memory_data(agent_name=agent_name, user_id=user_id))
-        matched = [fact for fact in memory_data.get("facts", []) if isinstance(fact.get("content"), str) and query_lower in fact["content"].lower() and (category is None or fact.get("category") == category)]
+        matched = [
+            fact
+            for fact in memory_data.get("facts", [])
+            if isinstance(fact.get("content"), str) and query_lower in fact["content"].lower() and (category is None or fact.get("category") == category) and matches_filters(fact, {"min_confidence": min_confidence})
+        ]
         matched.sort(key=_coerce_source_confidence, reverse=True)
         return _compat_document({"facts": matched[:top_k]})["facts"]
 
@@ -461,6 +481,7 @@ class DeerMem(MemoryManager):
         user_id: str | None,
         agent_name: str | None,
         category: str | None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         """Opt-in deterministic ranking over every fact in scope (issue #4495).
 
@@ -471,7 +492,7 @@ class DeerMem(MemoryManager):
         mutated.
         """
         memory_data = _call_backend(lambda: self._updater.get_memory_data(agent_name=agent_name, user_id=user_id))
-        facts = [fact for fact in memory_data.get("facts", []) if isinstance(fact.get("content"), str) and (category is None or fact.get("category") == category)]
+        facts = [fact for fact in memory_data.get("facts", []) if isinstance(fact.get("content"), str) and (category is None or fact.get("category") == category) and matches_filters(fact, {"min_confidence": min_confidence})]
         if not facts:
             return []
         corpus_idf = build_idf([tokenize(fact["content"]) for fact in facts])

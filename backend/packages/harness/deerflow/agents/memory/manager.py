@@ -192,6 +192,8 @@ class MemoryManager(BaseModel):
     # that fails fast at instantiation rather than silently returning empty
     # results). Default False: a new backend must explicitly opt in to tool mode.
     supports_search: ClassVar[bool] = False
+    # Opt in only when search filters confidence before every candidate limit.
+    supports_min_confidence: ClassVar[bool] = False
     # Opt-in capability for Gateway management calls that name an agent scope.
     # The HTTP layer rejects a scoped read/write unless the backend declares
     # this flag, because accepting ``agent_name`` in a Python signature does
@@ -344,11 +346,15 @@ class MemoryManager(BaseModel):
         user_id: str | None = None,
         agent_name: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         """Search the bucket's memory for facts matching ``query``; return up to
         ``top_k`` ranked by relevance. ``category`` (optional) filters BEFORE the
         ``top_k`` slice so a category-scoped search is not starved by other
-        categories' higher-ranked facts. Default: unsupported (raise); backends
+        categories' higher-ranked facts. ``min_confidence`` is an optional
+        inclusive fact-confidence threshold in [0, 1], applied before candidate
+        limits. Unsupported backends reject explicit thresholds. Callers omit
+        the keyword when unset for legacy backend compatibility. Default: unsupported (raise); backends
         with retrieval override AND set ``supports_search = True`` (required for
         ``mode='tool'``)."""
         raise NotImplementedError(f"search not supported by {type(self).__name__}")

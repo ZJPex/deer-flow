@@ -223,7 +223,10 @@ class OpenVikingMemoryManager(MemoryManager):
         user_id: str | None = None,
         agent_name: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
+        if min_confidence is not None:
+            raise NotImplementedError(f"memory backend {type(self).__name__} does not support min_confidence")
         if not query.strip() or not self._begin_operation():
             return []
         try:

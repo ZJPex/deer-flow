@@ -243,6 +243,7 @@ class HonchoMemoryManager(MemoryManager):
         user_id: str | None = None,
         agent_name: str | None = None,
         category: str | None = None,
+        min_confidence: float | None = None,
     ) -> list[dict[str, Any]]:
         """``category`` must filter, not label: it scopes the Honcho query itself
         (a ``metadata`` filter the server applies before its ``limit``, per the
@@ -255,6 +256,8 @@ class HonchoMemoryManager(MemoryManager):
         fact CRUD is unsupported, so no other write path can set it either. A
         ``category`` query therefore returns empty results in this backend
         until the write path gains metadata support."""
+        if min_confidence is not None:
+            raise NotImplementedError(f"memory backend {type(self).__name__} does not support min_confidence")
         workspace = self._workspace(user_id)
         if workspace is None:
             return []
