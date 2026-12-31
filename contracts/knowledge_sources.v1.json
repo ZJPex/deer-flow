@@ -6,6 +6,23 @@
   "required": ["knowledge_sources_version", "knowledge_sources"],
   "properties": {
     "knowledge_sources_version": { "const": 1, "type": "integer" },
+    "retrieval_budget": {
+      "type": "object",
+      "description": "Optional formatter-local counts over authorized input only; discarded on downstream text rewrites.",
+      "additionalProperties": false,
+      "required": ["input_hits", "returned_hits", "omitted_hits", "returned_sources", "truncated_hits", "limit_reached", "max_total_chars", "max_chars_per_chunk", "max_hits"],
+      "properties": {
+        "input_hits": { "type": "integer", "minimum": 0 },
+        "returned_hits": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "omitted_hits": { "type": "integer", "minimum": 0 },
+        "returned_sources": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "truncated_hits": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "limit_reached": { "enum": [null, "total_chars", "hit_limit"] },
+        "max_total_chars": { "type": "integer", "minimum": 0 },
+        "max_chars_per_chunk": { "type": "integer", "minimum": 0 },
+        "max_hits": { "const": 100, "type": "integer" }
+      }
+    },
     "knowledge_sources": {
       "type": "array",
       "maxItems": 100,

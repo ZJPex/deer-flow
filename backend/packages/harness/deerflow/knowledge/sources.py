@@ -12,6 +12,7 @@ from .contract import KnowledgeSource, RetrievalResult
 
 ARTIFACT_VERSION = 1
 TRUNCATION_MARKER = "… (response truncated)"
+RESERVED_ARTIFACT_KEYS = frozenset({"knowledge_sources", "knowledge_sources_version", "retrieval_sources", "retrieval_budget"})
 
 
 def redact_strings(value: Any, secret: str | None) -> Any:
@@ -27,8 +28,8 @@ def redact_strings(value: Any, secret: str | None) -> Any:
 
 def strip_source_artifact(artifact: Any) -> Any:
     """Remove only server-owned evidence keys from untrusted writes."""
-    if isinstance(artifact, Mapping) and ("knowledge_sources" in artifact or "knowledge_sources_version" in artifact or "retrieval_sources" in artifact):
-        return {key: value for key, value in artifact.items() if key not in {"knowledge_sources", "knowledge_sources_version", "retrieval_sources"}}
+    if isinstance(artifact, Mapping) and RESERVED_ARTIFACT_KEYS.intersection(artifact):
+        return {key: value for key, value in artifact.items() if key not in RESERVED_ARTIFACT_KEYS}
     return artifact
 
 
@@ -36,6 +37,8 @@ def prune_sources(content: str, artifact: Any) -> tuple[str, Any]:
     """Budget transformations retain only evidence still visible to the model."""
     if not isinstance(artifact, Mapping) or artifact.get("knowledge_sources_version") != ARTIFACT_VERSION:
         return content, artifact
+    # These counts describe the formatter output, not arbitrary later rewrites.
+    artifact = {key: value for key, value in artifact.items() if key != "retrieval_budget"}
     sources = sources_from_messages([{"type": "tool", "content": content, "artifact": artifact}])
     allowed = {source.id for source in sources}
     pattern = r"\[citation:((?:\\.|[^\]\\])*)\]\(#knowledge-source-([a-f0-9]{32})\)"
@@ -65,17 +68,24 @@ def citation(source: KnowledgeSource) -> str:
 
 
 def format_result(result: RetrievalResult, *, max_chars_per_chunk: int = 800, max_total_chars: int = 8000) -> tuple[str, dict[str, Any]]:
-    """Budget text and its evidence together; never cut a citation in half."""
+    """Budget authorized provider results and evidence; never split citations.
+
+    Counts cover only these hits, never provider totals or inaccessible records.
+    """
     entries: list[str] = []
     sources: list[KnowledgeSource] = []
     used_chars = 0
     budget = max(0, max_total_chars)
+    chunk_budget = max(0, max_chars_per_chunk)
+    truncated_hits = 0
+    limit_reached = None
     truncated = False
     for index, hit in enumerate(result.hits, 1):
         if index > 100:
             truncated = True
+            limit_reached = "hit_limit"
             break  # Match the bounded artifact readers and delegation ledger.
-        content = truncate(hit.content.strip(), max_chars_per_chunk)
+        content = truncate(hit.content.strip(), chunk_budget)
         if not content:
             continue
         source = hit.source
@@ -94,8 +104,10 @@ def format_result(result: RetrievalResult, *, max_chars_per_chunk: int = 800, ma
             # Drop the entire hit when it cannot fit with real evidence. This
             # keeps the stable source identity independent of total budget.
             truncated = True
+            limit_reached = "total_chars"
             break
         entries.append(separator + entry)
+        truncated_hits += int(content != hit.content.strip())
         used_chars += len(separator) + len(entry)
         if source is not None:
             sources.append(source)
@@ -105,7 +117,20 @@ def format_result(result: RetrievalResult, *, max_chars_per_chunk: int = 800, ma
         text += truncate(TRUNCATION_MARKER, remaining, marker="")
     elif not text:
         text = truncate("No relevant content found.", budget, marker="")
-    return text, source_artifact(sources)
+    return text, {
+        **source_artifact(sources),
+        "retrieval_budget": {
+            "input_hits": len(result.hits),
+            "returned_hits": len(entries),
+            "omitted_hits": len(result.hits) - len(entries),
+            "returned_sources": len(sources),
+            "truncated_hits": truncated_hits,
+            "limit_reached": limit_reached,
+            "max_total_chars": budget,
+            "max_chars_per_chunk": chunk_budget,
+            "max_hits": 100,
+        },
+    }
 
 
 def sources_from_messages(messages: Iterable[Any]) -> list[KnowledgeSource]:
