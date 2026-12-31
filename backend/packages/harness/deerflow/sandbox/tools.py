@@ -12,8 +12,10 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from langchain.tools import tool
+from pydantic import Field
 
 from deerflow.agents.thread_state import ThreadDataState
 from deerflow.authz.sandbox_authz import (
@@ -116,6 +118,8 @@ _LOCAL_BASH_SYSTEM_PATH_PREFIXES = (
 
 _DEFAULT_SKILLS_CONTAINER_PATH = DEFAULT_SKILLS_CONTAINER_PATH
 _ACP_WORKSPACE_VIRTUAL_PATH = "/mnt/acp-workspace"
+_DEFAULT_LS_MAX_DEPTH = 2
+_MAX_LS_MAX_DEPTH = 5
 _DEFAULT_GLOB_MAX_RESULTS = 200
 _MAX_GLOB_MAX_RESULTS = 1000
 _DEFAULT_GREP_MAX_RESULTS = 100
@@ -1130,12 +1134,13 @@ def _user_data_root_dirs(path: str, thread_data: ThreadDataState) -> dict[str, s
     return mappings
 
 
-def _list_user_data_root(sandbox: Sandbox, user_data_dirs: dict[str, str]) -> list[str]:
-    """List each allowed directory and one level below it, matching ls depth 2."""
+def _list_user_data_root(sandbox: Sandbox, user_data_dirs: dict[str, str], max_depth: int) -> list[str]:
+    """List allowed directories within the requested aggregate-root depth."""
     entries: list[str] = []
     for virtual_dir, actual_dir in user_data_dirs.items():
         entries.append(f"{virtual_dir}/")
-        entries.extend(sandbox.list_dir(actual_dir, max_depth=1))
+        if max_depth > 1:
+            entries.extend(sandbox.list_dir(actual_dir, max_depth=max_depth - 1))
     return entries
 
 
@@ -2954,12 +2959,18 @@ bash_tool.coroutine = _bash_tool_async
 
 
 @tool("ls", parse_docstring=True)
-def ls_tool(runtime: Runtime, path: str, description: str = "") -> str:
-    """List the contents of a directory up to 2 levels deep in tree format.
+def ls_tool(
+    runtime: Runtime,
+    path: str,
+    description: str = "",
+    max_depth: Annotated[int, Field(ge=1, le=_MAX_LS_MAX_DEPTH, strict=True)] = _DEFAULT_LS_MAX_DEPTH,
+) -> str:
+    """List the contents of a directory in tree format with bounded depth.
 
     Args:
         path: The **absolute** path to the directory to list.
         description: Optional short explanation of this listing shown in the UI.
+        max_depth: Maximum number of directory levels to list, from 1 through 5. Default is 2.
     """
     try:
         user_id = resolve_runtime_user_id(runtime)
@@ -2987,7 +2998,7 @@ def ls_tool(runtime: Runtime, path: str, description: str = "") -> str:
                 if user_data_dirs is None:
                     path = _resolve_and_validate_user_data_path(path, thread_data)
             # Custom mount paths and skills/ACP paths are resolved by LocalSandbox._resolve_path()
-        children = _list_user_data_root(sandbox, user_data_dirs) if user_data_dirs is not None else sandbox.list_dir(path)
+        children = _list_user_data_root(sandbox, user_data_dirs, max_depth) if user_data_dirs is not None else sandbox.list_dir(path, max_depth=max_depth)
         if not children:
             return "(empty)"
         output = "\n".join(children)
@@ -3018,8 +3029,13 @@ def ls_tool(runtime: Runtime, path: str, description: str = "") -> str:
         return f"Error: Unexpected error listing directory: {_sanitize_error(e, runtime)}"
 
 
-async def _ls_tool_async(runtime: Runtime, path: str, description: str = "") -> str:
-    return await _run_sync_tool_after_async_sandbox_init(ls_tool.func, runtime, path, description)
+async def _ls_tool_async(
+    runtime: Runtime,
+    path: str,
+    description: str = "",
+    max_depth: Annotated[int, Field(ge=1, le=_MAX_LS_MAX_DEPTH, strict=True)] = _DEFAULT_LS_MAX_DEPTH,
+) -> str:
+    return await _run_sync_tool_after_async_sandbox_init(ls_tool.func, runtime, path, description, max_depth)
 
 
 ls_tool.coroutine = _ls_tool_async

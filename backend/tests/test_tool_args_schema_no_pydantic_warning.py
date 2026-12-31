@@ -70,7 +70,7 @@ _TOOL_CASES = [
 
 _SANDBOX_TOOL_CASES = [
     (bash_tool, {"command": "ls"}, ("command",), ("command", "description")),
-    (ls_tool, {"path": "/tmp"}, ("path",), ("path", "description")),
+    (ls_tool, {"path": "/tmp"}, ("path",), ("path", "description", "max_depth")),
     (
         glob_tool,
         {"pattern": "*.py", "path": "/tmp"},
@@ -105,7 +105,7 @@ _SANDBOX_TOOL_CASES = [
 
 _SANDBOX_TOOL_FORWARDING_CASES = [
     (bash_tool, {"command": "command", "description": "description"}, ("command", "description")),
-    (ls_tool, {"path": "/path", "description": "description"}, ("/path", "description")),
+    (ls_tool, {"path": "/path", "description": "description", "max_depth": 5}, ("/path", "description", 5)),
     (
         glob_tool,
         {"pattern": "*.py", "path": "/path", "description": "description", "include_dirs": True, "max_results": 7},
