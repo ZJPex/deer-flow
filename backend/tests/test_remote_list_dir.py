@@ -18,6 +18,25 @@ _POSIX_SH = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("children", [499, 500, 501])
+def test_real_shell_listing_budget_boundary(tmp_path, children) -> None:
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("POSIX shell required")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    for index in range(children):
+        (root / f"entry_{index:04}.txt").touch()
+    path = root.as_posix()
+    proc = subprocess.run([shell, "-c", remote_list_dir_command(path, 1)], capture_output=True, text=True, check=False)
+    assert proc.returncode in (0, 141), proc.stderr
+    if children == 499:
+        assert len(parse_remote_list_dir_output(proc.stdout, path, pipeline_exit_code=proc.returncode)) == 500
+    else:
+        with pytest.raises(OSError, match="listing limit.*incomplete"):
+            parse_remote_list_dir_output(proc.stdout, path, pipeline_exit_code=proc.returncode)
+
+
 def test_parse_marker_127_is_command_failure_not_missing_path() -> None:
     stdout = "\n__DF_FIND_STATUS__:127\n"
     with pytest.raises(OSError, match="exited with code 127"):
@@ -49,13 +68,11 @@ def test_parse_marker_0_returns_listing_and_keeps_trailing_space() -> None:
     ]
 
 
-def test_parse_sigpipe_truncated_listing_is_success() -> None:
+def test_parse_sigpipe_truncated_listing_is_incomplete() -> None:
     lines = "\n".join(f"/dir/f{i}" for i in range(500))
     stdout = f"{lines}\n\n__DF_FIND_STATUS__:141\n"
-    entries = parse_remote_list_dir_output(stdout, "/dir", pipeline_exit_code=0)
-    assert len(entries) == 500
-    assert entries[0] == "/dir/f0"
-    assert entries[-1] == "/dir/f499"
+    with pytest.raises(OSError, match="listing limit.*incomplete"):
+        parse_remote_list_dir_output(stdout, "/dir", pipeline_exit_code=0)
 
 
 def test_parse_falls_back_to_pipeline_exit_without_marker() -> None:
@@ -85,7 +102,7 @@ def test_command_records_find_status_after_head() -> None:
     assert command.startswith("set +e; ")
     assert "find -H " in command
     assert "\\( -type f -o -type d \\)" in command
-    assert "head -n 500" in command
+    assert "head -n 501" in command
     assert "__DF_FIND_STATUS__:" in command
     assert command.index("find -H ") < command.index("head -n")
     assert command.index("head -n") < command.rindex("__DF_FIND_STATUS__:")
@@ -209,12 +226,8 @@ def test_list_dir_command_head_truncation_is_not_an_error(tmp_path) -> None:
         remote_list_dir_command(str(tmp_path), 2),
         env=_env_with_bin(str(fake_bin)),
     )
-    entries = parse_remote_list_dir_output(proc.stdout, "/dir", pipeline_exit_code=proc.returncode)
-    assert len(entries) == 500
-    # The explicitly emitted root shares the same 500-entry output budget.
-    assert entries[0] == str(tmp_path)
-    assert entries[1] == "/dir/f1"
-    assert entries[-1] == "/dir/f499"
+    with pytest.raises(OSError, match="listing limit.*incomplete"):
+        parse_remote_list_dir_output(proc.stdout, "/dir", pipeline_exit_code=proc.returncode)
 
 
 @_POSIX_SH
@@ -357,10 +370,8 @@ def test_visible_listing_still_obeys_depth_and_output_limit(tmp_path) -> None:
     (root / "nested" / "too-deep").mkdir(parents=True)
     (root / "nested" / "too-deep" / "report.txt").touch()
     proc = _run_list_dir_script(remote_list_dir_command(str(root), 1, limit=4))
-    entries = parse_remote_list_dir_output(proc.stdout, str(root), pipeline_exit_code=proc.returncode)
-    assert len(entries) == 4
-    assert entries[0] == str(root)
-    assert all("too-deep" not in entry for entry in entries)
+    with pytest.raises(OSError, match="listing limit 4.*incomplete"):
+        parse_remote_list_dir_output(proc.stdout, str(root), pipeline_exit_code=proc.returncode, limit=4)
 
 
 @_POSIX_SH

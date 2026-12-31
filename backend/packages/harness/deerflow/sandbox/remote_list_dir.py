@@ -8,8 +8,8 @@ and becomes ``FileNotFoundError``.
 The command checks root existence before running ``find`` and writes its own
 status after the bounded listing, distinguishing missing paths from traversal
 failures even when no entries were printed. ``head`` closing the
-pipe can kill ``find`` with SIGPIPE (141); that is a successful truncation,
-not an error.
+pipe can kill ``find`` with SIGPIPE (141); the parser reports that listing as
+incomplete. One extra record detects overflow even when ``find`` exits normally.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def remote_list_dir_command(path: str, max_depth: int, *, limit: int = _LIST_LIM
     ignored = " -o ".join(f"{name_test} {shlex.quote(pattern)}" for pattern in IGNORE_PATTERNS)
     prune = f"\\( {ignored} \\) -prune -o " if ignored else ""
     # Status file is written by the find side of the pipe, then printed AFTER
-    # head so a 500-line listing cannot truncate the marker. ``set +e`` undoes
+    # head so the bounded listing cannot truncate the marker. ``set +e`` undoes
     # a login-profile ``set -e`` so a failing find still records $?. End with
     # ``exit`` of that status (126 if the file is missing): the last command
     # would otherwise be ``rm``, whose 0/1 is not find's status.
@@ -57,7 +57,7 @@ def remote_list_dir_command(path: str, max_depth: int, *, limit: int = _LIST_LIM
         # the root literally and still permits listing an ignored root itself.
         f"{{ printf '%s\\n' {quoted}; "
         f"find -H {quoted} -mindepth 1 -maxdepth {depth} {prune}\\( -type f -o -type d \\) -print 2>/dev/null; "
-        f'echo $? > "$_st"; }} | head -n {n}; '
+        f'echo $? > "$_st"; }} | head -n {n + 1}; '
         f'st=$(cat "$_st" 2>/dev/null); '
         f"printf '\\n%s\\n' {_STATUS_PREFIX}$st; "
         f'rm -f "$_st"; exit "${{st:-126}}" )'
@@ -69,6 +69,7 @@ def parse_remote_list_dir_output(
     resolved: str,
     *,
     pipeline_exit_code: int | None = None,
+    limit: int = _LIST_LIMIT,
 ) -> list[str]:
     """Parse listing stdout, preferring the find-status marker over pipeline status.
 
@@ -117,6 +118,11 @@ def parse_remote_list_dir_output(
         raise OSError(f"Failed to list_dir {resolved}: find exited with code 1, usually because some files or directories could not be read; results would be incomplete, so list a narrower path")
     if find_status not in _FIND_OK:
         raise OSError(f"Failed to list_dir {resolved}: command exited with code {find_status}")
+
+    # Check before filtering: an extra record proves traversal was bounded,
+    # even when that record would subsequently be hidden by Python filtering.
+    if len(entries) > limit or find_status == 141:
+        raise OSError(f"Failed to list_dir {resolved}: listing limit {limit} exceeded; results would be incomplete, so list a narrower path")
 
     if not entries:
         raise FileNotFoundError(resolved)
