@@ -724,6 +724,37 @@ def test_aio_sandbox_grep_reports_a_dropped_match_as_truncated(monkeypatch) -> N
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x85", "\u2028", "\u2029", "\r", "\x1c", "\x1d", "\x1e", " "])
+@pytest.mark.parametrize("local", [True, False])
+def test_ls_tool_preserves_provider_filename_records(tmp_path, monkeypatch, separator, local) -> None:
+    """Provider records remain intact through masking and skill filtering."""
+    runtime = _make_runtime(tmp_path)
+    virtual_root = "/mnt/user-data/workspace"
+    provider_root = str(tmp_path / "workspace") if local else virtual_root
+    names = [f"notes{separator}draft.txt", "ordinary.txt", "trailing.txt "]
+    sandbox = SimpleNamespace(list_dir=lambda path: [f"{provider_root}/{name}" for name in names])
+    monkeypatch.setattr("deerflow.sandbox.tools.ensure_sandbox_initialized", lambda runtime: sandbox)
+    monkeypatch.setattr("deerflow.sandbox.tools.is_local_sandbox", lambda runtime: local)
+
+    result = ls_tool.func(runtime=runtime, path=virtual_root)
+
+    assert result == "\n".join(f"{virtual_root}/{name}" for name in names)
+
+
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x85", "\u2028"])
+def test_ls_tool_filters_whole_disabled_skill_records(tmp_path, monkeypatch, separator) -> None:
+    """A separator inside a hidden path must not expose its trailing fragment."""
+    runtime = _make_runtime(tmp_path)
+    sandbox = _make_skills_sandbox(tmp_path, monkeypatch, disabled="secret-skill")
+    visible = f"/mnt/skills/public/open-skill/notes{separator}draft.txt"
+    hidden = f"/mnt/skills/public/secret-skill/notes{separator}private.txt"
+    monkeypatch.setattr(sandbox, "list_dir", lambda path: [hidden, visible])
+
+    assert ls_tool.func(runtime=runtime, path="/mnt/skills/public") == visible
+    monkeypatch.setattr(sandbox, "list_dir", lambda path: [hidden])
+    assert ls_tool.func(runtime=runtime, path="/mnt/skills/public") == "(empty)"
+
+
 def test_ls_tool_masks_user_data_host_paths(tmp_path, monkeypatch) -> None:
     """ls_tool output must not leak host user-data paths; they should be virtual."""
     runtime = _make_runtime(tmp_path)

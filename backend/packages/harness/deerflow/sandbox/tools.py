@@ -2990,12 +2990,12 @@ def ls_tool(runtime: Runtime, path: str, description: str = "") -> str:
         children = _list_user_data_root(sandbox, user_data_dirs) if user_data_dirs is not None else sandbox.list_dir(path)
         if not children:
             return "(empty)"
-        output = "\n".join(children)
         if thread_data is not None:
-            output = mask_local_paths_in_output(output, thread_data)
+            children = [mask_local_paths_in_output(child, thread_data) for child in children]
         # The gate above only covers `path` itself; the listing descends into
         # children, so a root above a disabled skill still exposes its files.
-        entries = _drop_disabled_skill_paths(output.splitlines(), user_id=user_id)
+        # Keep provider records intact: splitlines() also splits legal filename characters.
+        entries = _drop_disabled_skill_paths(children, user_id=user_id)
         if not entries:
             return "(empty)"
         output = "\n".join(entries)
