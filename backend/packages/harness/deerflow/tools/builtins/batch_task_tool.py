@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import asdict, replace
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 
 from langchain.tools import InjectedToolCallId, tool
 from langchain_core.messages import ToolMessage
@@ -21,6 +21,7 @@ from deerflow.mcp_scope import (
     runtime_thread_incarnation,
 )
 from deerflow.runtime.user_context import resolve_runtime_user_id
+from deerflow.subagents.acceptance_checks import validate_acceptance_verdict
 from deerflow.subagents.batch_runtime import (
     BatchItemInput,
     BatchSubmitRequest,
@@ -262,31 +263,102 @@ async def batch_task(
     )
 
 
-@tool("batch_status", parse_docstring=True)
-async def batch_status(runtime: Runtime, batch_id: str) -> str:
-    """Return a compact durable batch progress snapshot.
+BatchItemStatus = Literal["pending", "queued", "leased", "running", "succeeded", "failed", "cancelled"]
+_ITEM_STATUSES = {"pending", "queued", "leased", "running", "succeeded", "failed", "cancelled"}
 
-    Counts describe execution status, not acceptance. Inspect item queries or
-    JSONL exports for the recorded acceptance criteria and verdicts.
+
+def _item_snapshot(item: dict[str, Any]) -> dict[str, Any]:
+    error = item.get("error")
+    error_truncated = error is not None and len(error) > 500
+    verdict = validate_acceptance_verdict(item.get("acceptance_verdict"))
+    acceptance = None
+    if verdict is not None:
+        leaves = verdict["leaves"]
+        acceptance = {
+            "all_hold": verdict["all_hold"],
+            "total": len(leaves),
+            "checked": sum(leaf["checked"] for leaf in leaves),
+            "holds": sum(leaf["checked"] and leaf["holds"] for leaf in leaves),
+        }
+    return {
+        "key": item["item_key"],
+        "status": item["status"],
+        "error": error[:497] + "..." if error_truncated else error,
+        "error_truncated": error_truncated,
+        "acceptance": acceptance,
+    }
+
+
+@tool("batch_status", parse_docstring=True)
+async def batch_status(
+    runtime: Runtime,
+    batch_id: str,
+    item_status: BatchItemStatus | None = None,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=20)] = 10,
+) -> str:
+    """Return compact durable batch progress and optionally a bounded item page.
+
+    Omit item_status for the original counts-only snapshot. Use item_status=
+    "failed" to identify execution failures and their short errors. Each error
+    is at most 500 characters; error_truncated marks shortened errors. Item keys
+    are stable, and prompts and full results are never included.
+
+    Counts and item_status describe execution, not acceptance. The separate
+    acceptance summary reports the recorded all_hold and total/checked/holds
+    criterion counts; null means no recorded verdict, not success. Execution
+    success does not establish acceptance or claim correctness. Detailed criteria
+    and evidence remain in the owner-scoped item API and JSONL export.
+
+    Follow next_offset while has_more is true. Pages are ordered by item position;
+    offsets are best-effort while statuses change, so query terminal batches for
+    a stable traversal. No query retries or changes an item's execution.
 
     Args:
         batch_id: Server batch identifier returned by ``batch_task``.
+        item_status: Optional execution status filter; omit to return only counts.
+        offset: Zero-based offset within the filtered items (default 0).
+        limit: Maximum items per page, from 1 to 20 (default 10).
     """
+    if item_status is not None and item_status not in _ITEM_STATUSES:
+        return "Unknown batch item status."
+    if offset < 0 or not 1 <= limit <= 20:
+        return "Invalid pagination: offset must be >= 0 and limit between 1 and 20."
     submitter = _batch_submitter()
     if submitter is None:
         return "Durable subagent batches are unavailable."
-    batch = await submitter.get_batch(batch_id=batch_id, user_id=resolve_runtime_user_id(runtime))
+    user_id = resolve_runtime_user_id(runtime)
+    batch = await submitter.get_batch(batch_id=batch_id, user_id=user_id)
     if batch is None:
         return "Batch not found."
-    return json.dumps(
-        {
-            "batch_id": batch["id"],
-            "status": batch["status"],
-            "total_items": batch["total_items"],
-            "counts": batch["counts"],
-        },
-        ensure_ascii=False,
-    )
+    snapshot = {
+        "batch_id": batch["id"],
+        "status": batch["status"],
+        "total_items": batch["total_items"],
+        "counts": batch["counts"],
+    }
+    if item_status is not None:
+        items = await submitter.list_items(
+            batch_id=batch_id,
+            user_id=user_id,
+            offset=offset,
+            limit=limit + 1,
+            status=item_status,
+        )
+        if items is None:
+            return "Batch not found."
+        has_more = len(items) > limit
+        snapshot.update(
+            {
+                "item_status": item_status,
+                "offset": offset,
+                "limit": limit,
+                "items": [_item_snapshot(item) for item in items[:limit]],
+                "has_more": has_more,
+                "next_offset": offset + limit if has_more else None,
+            }
+        )
+    return json.dumps(snapshot, ensure_ascii=False)
 
 
 @tool("cancel_batch", parse_docstring=True)

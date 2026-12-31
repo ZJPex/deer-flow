@@ -172,6 +172,24 @@ class SubagentBatchService:
     ) -> dict[str, Any] | None:
         return await self._repository.get_batch(batch_id, user_id=user_id)
 
+    async def list_items(
+        self,
+        *,
+        batch_id: str,
+        user_id: str,
+        offset: int,
+        limit: int,
+        status: str,
+    ) -> list[dict[str, Any]] | None:
+        """Read an owner-scoped page without loading full prompts or results."""
+        return await self._repository.list_items(
+            batch_id,
+            user_id=user_id,
+            offset=offset,
+            limit=limit,
+            status=status,
+        )
+
     async def cancel_batch(
         self,
         *,
