@@ -65,6 +65,7 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import hashlib
 import io
 import json
 import ntpath
@@ -99,6 +100,7 @@ _DETAIL_MAX_CHARS = 160
 _PROVIDER_ERROR_PREFIX = "Error:"
 
 _FILE_LEAF_RE = re.compile(r"^file:(?P<path>.+?)\s+(?P<mode>exists|non-empty)$", re.IGNORECASE)
+_SHA256_FILE_LEAF_RE = re.compile(r"^file:(?P<path>.+?)\s+sha256:(?P<digest>[0-9a-fA-F]{64})$", re.IGNORECASE)
 _JSON_FILE_LEAF_RE = re.compile(r"^file:(?P<path>.+?)\s+json-valid$", re.IGNORECASE)
 _CSV_FILE_LEAF_RE = re.compile(r"^file:(?P<path>.+?)\s+csv-columns:(?P<columns>.+)$", re.IGNORECASE)
 _FILE_WRITTEN_RE = re.compile(r"^file_written:(?P<path>.+)$", re.IGNORECASE)
@@ -304,6 +306,9 @@ def parse_file_criterion(criterion: str) -> tuple[str, str] | None:
     Keep admission on the same Unicode-aware patterns as the checker so no
     recognized spelling can fall through to an unowned lazy acquisition.
     """
+    digest_match = _SHA256_FILE_LEAF_RE.match(criterion)
+    if digest_match is not None:
+        return "file_sha256", digest_match.group("path")
     file_match = _FILE_LEAF_RE.match(criterion)
     if file_match is not None:
         family = "file_exists" if file_match.group("mode").lower() == "exists" else "file_non_empty"
@@ -629,6 +634,31 @@ def _reject_json_constant(value: str) -> None:
     raise _NonStandardJSONConstant(value)
 
 
+def _check_sha256_file(base: AcceptanceLeaf, runtime: Any, resolved: str, thread_data: Mapping[str, Any] | None, probed_size: int, expected_digest: str | None) -> AcceptanceLeaf:
+    """Compare complete raw bytes with a caller-specified digest, without semantic claims."""
+    from deerflow.sandbox.exceptions import SandboxError, SandboxFileNotFoundError
+
+    if expected_digest is None or probed_size > _FILE_CONTENT_READ_CAP_BYTES:
+        base["detail"] = "SHA256 content exceeds read budget or digest unavailable; unverified"
+        return base
+    try:
+        content = _read_bounded_file_content(runtime, resolved, thread_data, deadline=time.monotonic() + 5)
+    except (FileNotFoundError, SandboxFileNotFoundError):
+        base["checked"] = True
+        base["detail"] = "file does not exist"
+        return base
+    except (OSError, SandboxError):
+        base["detail"] = "bounded SHA256 read failed"
+        return base
+    if content is None or len(content) > _FILE_CONTENT_READ_CAP_BYTES or len(content) != probed_size:
+        base["detail"] = "complete raw bytes unavailable within the read cap"
+        return base
+    base["checked"] = True
+    base["holds"] = hashlib.sha256(content).hexdigest() == expected_digest
+    base["detail"] = "raw-byte SHA256 matches" if base["holds"] else "raw-byte SHA256 does not match"
+    return base
+
+
 def _check_json_file(base: AcceptanceLeaf, runtime: Any, resolved: str, thread_data: Mapping[str, Any] | None, probed_size: int) -> AcceptanceLeaf:
     """Check JSON syntax only for complete UTF-8 documents within the read cap."""
     from deerflow.sandbox.exceptions import SandboxError, SandboxFileNotFoundError
@@ -771,6 +801,7 @@ def _check_file_leaf(
     size_prober: Callable[[Any, str, Mapping[str, Any] | None], int | None],
     readable_prober: Callable[[Any, str, Mapping[str, Any] | None], bool | None],
     csv_columns: list[str] | None = None,
+    expected_digest: str | None = None,
 ) -> AcceptanceLeaf:
     criterion_path = path.strip()
     # Lazy imports: the sandbox helpers pull the provider stack, and this
@@ -783,7 +814,7 @@ def _check_file_leaf(
     if family == "file_csv_columns" and csv_columns is None:
         base["detail"] = "csv-columns requires a nonempty JSON array of unique nonempty strings"
         return base
-    if family in ("file_json_valid", "file_csv_columns") and is_local_sandbox(runtime):
+    if family in ("file_json_valid", "file_csv_columns", "file_sha256") and is_local_sandbox(runtime):
         from deerflow.authz.sandbox_authz import authorize_sandbox_execution, safe_app_config
 
         # Authorize before canonicalization or metadata probes can disclose file existence.
@@ -815,6 +846,8 @@ def _check_file_leaf(
         return base
     if family == "file_csv_columns" and csv_columns is not None:
         return _check_csv_header(base, runtime, resolved, thread_data, probed_size, csv_columns)
+    if family == "file_sha256":
+        return _check_sha256_file(base, runtime, resolved, thread_data, probed_size, expected_digest)
     if family == "file_json_valid":
         return _check_json_file(base, runtime, resolved, thread_data, probed_size)
     if probed_size > _FILE_CONTENT_READ_CAP_BYTES:
@@ -2197,6 +2230,7 @@ def check_acceptance_criteria(
                 content_reader=content_reader,
                 size_prober=size_prober,
                 readable_prober=readable_prober,
+                expected_digest=criterion.rsplit(":", 1)[-1].lower() if family == "file_sha256" else None,
                 csv_columns=_parse_csv_columns(criterion) if family == "file_csv_columns" else None,
             )
         elif tests_match is not None:
