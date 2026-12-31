@@ -1033,7 +1033,7 @@ def test_task_tool_emits_cumulative_usage_on_running_event(monkeypatch):
     assert running["model_name"] == "ark-model"
 
 
-@pytest.mark.parametrize("context_mode", [None, "isolated", "snapshot"])
+@pytest.mark.parametrize("context_mode", [None, "isolated", "snapshot", "text_only"])
 @pytest.mark.parametrize("rejection", ["unknown", "caller-policy", "host-bash"])
 def test_rejected_task_does_not_capture_parent_history(monkeypatch, context_mode, rejection):
     from langchain_core.messages import HumanMessage
@@ -1058,12 +1058,12 @@ def test_rejected_task_does_not_capture_parent_history(monkeypatch, context_mode
     executor.assert_not_called()
 
 
-@pytest.mark.parametrize("context_mode", [None, "isolated", "snapshot"])
+@pytest.mark.parametrize("context_mode", [None, "isolated", "snapshot", "text_only"])
 def test_task_tool_context_mode_captures_dispatch_time_history(monkeypatch, context_mode):
     from langchain_core.messages import HumanMessage
 
     runtime = _make_runtime()
-    runtime.state["messages"] = [HumanMessage(content="Constraint before dispatch")]
+    runtime.state["messages"] = [HumanMessage(content=[{"type": "text", "text": "Constraint before dispatch"}, {"type": "image_url", "image_url": {"url": "https://example.test/media.png"}}])]
     runtime.state["summary_text"] = "Earlier decisions"
     captured = {}
 
@@ -1090,10 +1090,12 @@ def test_task_tool_context_mode_captures_dispatch_time_history(monkeypatch, cont
     kwargs = {"context_mode": context_mode} if context_mode is not None else {}
     result = _run_task_tool(runtime=runtime, prompt="Do the task", subagent_type="general-purpose", tool_call_id="tc-snapshot", **kwargs)
     assert _task_tool_message(result).additional_kwargs[SUBAGENT_STATUS_KEY] == "completed"
-    if context_mode == "snapshot":
+    if context_mode in {"snapshot", "text_only"}:
         content = str(captured["context_snapshot"].to_message().content)
         assert "Constraint before dispatch" in content and "Earlier decisions" in content
         assert "Changed" not in content
+        assert ("https://example.test/media.png" in content) is (context_mode == "snapshot")
+        assert ("Historical media omitted" in content) is (context_mode == "text_only")
     else:
         assert captured.get("context_snapshot") is None
 
@@ -1147,7 +1149,7 @@ def test_task_tool_context_mode_schema_rejects_unknown_mode():
     schema = task_tool_module.task_tool.tool_call_schema
     field = schema.model_json_schema()["properties"]["context_mode"]
     assert field["default"] == "isolated"
-    assert field["enum"] == ["isolated", "snapshot"]
+    assert field["enum"] == ["isolated", "snapshot", "text_only"]
     with pytest.raises(ValidationError):
         schema.model_validate({"runtime": None, "prompt": "Task", "subagent_type": "general-purpose", "tool_call_id": "tc", "context_mode": "shared"})
 

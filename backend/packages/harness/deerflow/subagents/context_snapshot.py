@@ -80,6 +80,44 @@ def _neutralize_document_text(document: dict[str, Any]) -> dict[str, Any]:
     return document
 
 
+def _text_only_media(block: dict[str, Any]) -> list[dict[str, str]]:
+    """Retain document prose without passing provider media to a text model."""
+    result: list[dict[str, str]] = []
+
+    def add_text(value: Any) -> None:
+        if isinstance(value, str) and value:
+            result.append({"type": "text", "text": neutralize_untrusted_tags(value)})
+
+    def omit() -> None:
+        result.append({"type": "text", "text": "[Historical media omitted: text_only context requested. Do not assume its contents.]"})
+
+    if block.get("type") != "document":
+        omit()
+        return result
+    for key in ("title", "context"):
+        add_text(block.get(key))
+    source = block.get("source")
+    if isinstance(source, dict) and source.get("type") == "text" and isinstance(source.get("data"), str):
+        add_text(source["data"])
+    elif isinstance(source, dict) and source.get("type") == "content":
+        content = source.get("content")
+        if isinstance(content, str):
+            add_text(content)
+        elif isinstance(content, (list, tuple)):
+            for item in content:
+                if isinstance(item, str):
+                    add_text(item)
+                elif isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                    add_text(item["text"])
+                else:
+                    omit()
+        else:
+            omit()
+    else:
+        omit()
+    return result
+
+
 def _is_conversation_message(message: Any) -> bool:
     if isinstance(message, HumanMessage):
         # Hidden clarification responses are user input; memory/todo reminders
@@ -95,7 +133,7 @@ class ParentContextSnapshot:
     content_json: str
 
     @classmethod
-    def from_state(cls, state: Mapping[str, Any]) -> ParentContextSnapshot | None:
+    def from_state(cls, state: Mapping[str, Any], *, text_only: bool = False) -> ParentContextSnapshot | None:
         """Capture only retained messages and summary, before dispatch yields.
 
         A single background HumanMessage avoids replaying parent tool protocol
@@ -103,7 +141,8 @@ class ParentContextSnapshot:
         Runtime state, parent system instructions, hidden framework messages,
         artifacts and message metadata never cross this boundary. No extra
         truncation hides retained history; the caller opts into its input-token
-        cost and normal child compaction.
+        cost and normal child compaction. With text_only, media becomes omission
+        notices while native document prose remains sanitized historical text.
         """
         blocks: list[dict[str, Any]] = []
 
@@ -143,6 +182,9 @@ class ParentContextSnapshot:
                 elif block.get("type") in ("text", "output_text") and isinstance(block.get("text"), str):
                     history.append({"type": "text", "text": neutralize_untrusted_tags(block["text"])})
                 elif block.get("type") in _MEDIA_BLOCK_TYPES:
+                    if text_only:
+                        history.extend(_text_only_media(block))
+                        continue
                     media = {key: value for key, value in block.items() if key != "cache_control"}
                     try:
                         json.dumps(media, ensure_ascii=False)

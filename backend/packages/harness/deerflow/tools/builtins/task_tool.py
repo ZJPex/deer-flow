@@ -758,7 +758,7 @@ async def task_tool(
     *,
     acceptance_criteria: list[str] | None = None,
     description: str = "",
-    context_mode: Literal["isolated", "snapshot"] = "isolated",
+    context_mode: Literal["isolated", "snapshot", "text_only"] = "isolated",
     model_name: str | None = None,
 ) -> str | Command:
     """Delegate a bounded task to a specialized subagent in its own context.
@@ -864,14 +864,16 @@ async def task_tool(
             snapshot when relevant requirements or failed approaches are spread
             across the parent conversation: it adds retained history and its
             summary as background at dispatch time, increasing input tokens.
+            Choose text_only for the same history without media payloads; native
+            document text remains, and omitted media is explicitly marked.
             The child keeps its own role/tools; later parent turns are not synced.
             Historical tool actions are not evidence of child completion.
         model_name: Optional configured model name for this child only. Omit to
             keep the subagent's configured/inherited model. Does not change the
             parent conversation or the saved subagent configuration.
     """
-    if context_mode not in {"isolated", "snapshot"}:
-        return _task_result_command(tool_call_id=tool_call_id, status="failed", error=f"Unknown context_mode '{context_mode}'. Use isolated or snapshot.")
+    if context_mode not in {"isolated", "snapshot", "text_only"}:
+        return _task_result_command(tool_call_id=tool_call_id, status="failed", error=f"Unknown context_mode '{context_mode}'. Use isolated, snapshot, or text_only.")
     runtime_app_config = _get_runtime_app_config(runtime)
     metadata: dict = runtime.config.get("metadata", {}) if runtime is not None else {}
     allowed_subagents = metadata.get("allowed_subagents")
@@ -908,7 +910,7 @@ async def task_tool(
         )
     # Rejected delegations must not serialize the retained history. Capture
     # after delegation validation, before child setup (including tool loading).
-    context_snapshot = ParentContextSnapshot.from_state(runtime.state) if context_mode == "snapshot" and runtime is not None else None
+    context_snapshot = ParentContextSnapshot.from_state(runtime.state, text_only=context_mode == "text_only") if context_mode in {"snapshot", "text_only"} and runtime is not None else None
 
     # Build config overrides
     overrides: dict = {}
