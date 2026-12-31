@@ -491,7 +491,7 @@ def render_artifact_registry(entries: list[ArtifactEntry], *, max_chars: int = _
 
     lines = [
         "## Available artifact handles",
-        "These are persistent handles for tool-produced artifacts. Reference them by handle in tool arguments; they resolve automatically.",
+        "These are persistent handles for tool-produced artifacts. Reference them by handle in tool arguments; they resolve automatically. Use list_tool_artifacts to search or page through retained handles omitted here.",
     ]
     lines.append("Handles are local to this agent; task subagents do not share this registry. Return concrete references in delegated reports, not local handles.")
     omitted_marker = f"... {len(entries)} more artifact handles not shown"

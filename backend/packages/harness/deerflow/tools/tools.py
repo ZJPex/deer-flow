@@ -14,6 +14,7 @@ from deerflow.reflection import resolve_variable
 from deerflow.sandbox.security import is_host_bash_allowed
 from deerflow.scheduler.runtime import SchedulerRunCapability, is_scheduler_capability, scheduler_tools_enabled
 from deerflow.subagents.batch_runtime import is_subagent_batch_runtime_available
+from deerflow.tools.artifact_catalog import build_list_tool_artifacts_tool
 from deerflow.tools.builtins import (
     ask_clarification_tool,
     build_inspect_run_status_tool,
@@ -179,6 +180,8 @@ def get_available_tools(
 
     # Conditionally add tools based on config
     builtin_tools = BUILTIN_TOOLS.copy()
+    if getattr(getattr(config, "tool_artifacts", None), "enabled", False):
+        builtin_tools.append(build_list_tool_artifacts_tool(getattr(config, "pii_redaction", None)))
     if scheduler_tools_enabled(config) and is_scheduler_capability(scheduler_capability):
         from deerflow.tools.scheduled_tasks import schedule_task, stop_scheduled_task
 

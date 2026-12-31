@@ -59,6 +59,8 @@ class ArtifactResolutionMiddleware(AgentMiddleware[AgentState]):
         return resolved if isinstance(resolved, ToolMessage) else await handler(resolved)
 
     def _resolve_request(self, request: ToolCallRequest) -> ToolCallRequest | ToolMessage:
+        if request.tool_call.get("name") == "list_tool_artifacts":
+            return request
         args = request.tool_call.get("args")
         if not isinstance(args, dict):
             return request

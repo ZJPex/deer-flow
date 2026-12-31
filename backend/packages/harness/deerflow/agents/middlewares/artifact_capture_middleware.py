@@ -99,7 +99,7 @@ class ArtifactCaptureMiddleware(AgentMiddleware[AgentState]):
         occurrences: dict[str, int] = {}
         new_entries: list[ArtifactEntry] = []
         for message in messages:
-            if not isinstance(message, ToolMessage):
+            if not isinstance(message, ToolMessage) or message.name == "list_tool_artifacts":
                 continue
             tool_call_id = message.tool_call_id or ""
             call_index = occurrences.get(tool_call_id, 0)
@@ -151,6 +151,8 @@ class ArtifactCaptureMiddleware(AgentMiddleware[AgentState]):
             if not isinstance(message, AIMessage):
                 continue
             for tool_index, tool_call in enumerate(message.tool_calls or []):
+                if tool_call.get("name") == "list_tool_artifacts":
+                    continue
                 tool_call_id = tool_call.get("id")
                 args = tool_call.get("args")
                 if not tool_call_id or not isinstance(args, dict):
