@@ -69,7 +69,7 @@ def test_view_image_reads_virtual_uploads_path(tmp_path: Path) -> None:
         tool_call_id="tc-uploads",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed_image = result.update["viewed_images"]["/mnt/user-data/uploads/sample.png"]
     assert viewed_image["mime_type"] == "image/png"
     assert viewed_image["size"] == len(PNG_BYTES)
@@ -87,7 +87,7 @@ def test_view_image_reads_gif(tmp_path: Path) -> None:
         tool_call_id="tc-gif",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed_image = result.update["viewed_images"]["/mnt/user-data/uploads/animation.gif"]
     assert viewed_image["mime_type"] == "image/gif"
     assert viewed_image["size"] == len(GIF_BYTES)

@@ -200,7 +200,7 @@ def test_view_image_reads_active_sandbox_when_host_mirror_is_missing(tmp_path, m
         tool_call_id="tc-remote",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed = result.update["viewed_images"]["/mnt/user-data/outputs/plot.png"]
     assert viewed["size"] == len(PNG_BYTES)
     assert viewed["sha256"] == hashlib.sha256(PNG_BYTES).hexdigest()
@@ -227,7 +227,7 @@ def test_view_image_prefers_active_sandbox_over_stale_host_mirror(tmp_path, monk
         tool_call_id="tc-stale",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed = result.update["viewed_images"]["/mnt/user-data/outputs/plot.png"]
     assert viewed["size"] == len(remote_bytes)
     assert viewed["sha256"] == hashlib.sha256(remote_bytes).hexdigest()
@@ -252,7 +252,7 @@ def test_view_image_falls_back_to_host_when_saved_sandbox_has_no_live_client(tmp
         tool_call_id="tc-host-fallback",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed = result.update["viewed_images"]["/mnt/user-data/outputs/plot.png"]
     assert viewed["size"] == len(PNG_BYTES)
     assert viewed["sha256"] == hashlib.sha256(PNG_BYTES).hexdigest()
@@ -317,7 +317,7 @@ def test_view_image_recovers_verified_host_copy_when_replacement_sandbox_lacks_f
         tool_call_id="tc-replacement-host-fallback",
     )
 
-    assert _message_content(result) == "Successfully read image"
+    assert _message_content(result).startswith("Successfully read image\n")
     viewed = result.update["viewed_images"]["/mnt/user-data/outputs/plot.png"]
     assert viewed["sha256"] == hashlib.sha256(PNG_BYTES).hexdigest()
     assert "source_sandbox_id" not in viewed

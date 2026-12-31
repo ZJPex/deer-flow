@@ -108,7 +108,7 @@ def test_allowed_sync_read_still_reaches_model(tmp_path, monkeypatch):
     runtime, config, _ = _setup(tmp_path, monkeypatch, sandbox_allowed=True)
     authorize_sandbox_execution(context=runtime.context, app_config=config)
     result = view_image_tool.func(runtime=runtime, image_path=IMAGE_PATH, tool_call_id="image-call")
-    assert result.update["messages"][0].content == "Successfully read image"
+    assert result.update["messages"][0].content.startswith("Successfully read image\n")
     request = ViewImageMiddleware()._inject(_model_request(runtime, result.update["viewed_images"], result.update["messages"][0]))
     assert _image_payloads(request)[0]["image_url"]["url"] == f"data:image/gif;base64,{base64.b64encode(GIF_BYTES).decode()}"
 

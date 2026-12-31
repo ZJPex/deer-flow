@@ -1,5 +1,7 @@
 import hashlib
+import json
 import mimetypes
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
@@ -7,6 +9,7 @@ from langchain.tools import InjectedToolCallId
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 from langgraph.types import Command
+from PIL import Image
 
 from deerflow.agents.thread_state import ThreadDataState
 from deerflow.config.paths import VIRTUAL_PATH_PREFIX
@@ -19,6 +22,8 @@ _ALLOWED_IMAGE_VIRTUAL_ROOTS = (
 )
 _ALLOWED_IMAGE_VIRTUAL_ROOTS_TEXT = ", ".join(_ALLOWED_IMAGE_VIRTUAL_ROOTS)
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_MAX_IMAGE_HEADER_BYTES = 1024 * 1024
+_MAX_IMAGE_PIXELS = 40_000_000
 _EXTENSION_TO_MIME = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -42,6 +47,52 @@ def _detect_image_mime(image_data: bytes) -> str | None:
     if image_data.startswith((b"GIF87a", b"GIF89a")):
         return "image/gif"
     return None
+
+
+def _webp_canvas_size(data: bytes) -> tuple[int, int]:
+    """Bound WebP's canvas before Pillow constructs its native animation decoder.
+
+    Only inspect the first mandatory image header here. Pillow subsequently
+    validates the container; this preflight does not decode or enumerate frames.
+    """
+    if len(data) < 26 or int.from_bytes(data[4:8], "little") + 8 != len(data):
+        raise ValueError("Invalid WebP container")
+    kind = data[12:16]
+    chunk_size = int.from_bytes(data[16:20], "little")
+    if chunk_size > len(data) - 20:
+        raise ValueError("Truncated WebP header")
+    if kind == b"VP8X" and chunk_size == 10:
+        return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+    if kind == b"VP8 " and chunk_size >= 10 and data[23:26] == b"\x9d\x01\x2a":
+        return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
+    if kind == b"VP8L" and chunk_size >= 5 and data[20] == 0x2F:
+        dimensions = int.from_bytes(data[21:25], "little")
+        return (dimensions & 0x3FFF) + 1, ((dimensions >> 14) & 0x3FFF) + 1
+    raise ValueError("Invalid WebP image header")
+
+
+def _check_image_dimensions(width: int, height: int) -> None:
+    if width <= 0 or height <= 0 or width * height > _MAX_IMAGE_PIXELS:
+        raise ValueError("Image canvas exceeds metadata limits")
+
+
+def _image_public_metadata(image_data: bytes, mime_type: str) -> dict[str, str | int]:
+    """Inspect bounded headers, never pixel data, EXIF orientation or later frames.
+
+    WebP's opener needs the whole container (already capped at 20 MiB), unlike
+    the other formats' lazy header readers. Preflight its canvas before native
+    decoder construction. Keep Pillow's process-wide safety settings unchanged.
+    Header validation does not certify that all compressed pixels are intact.
+    """
+    image_format = mime_type.removeprefix("image/").upper()
+    if image_format == "WEBP":
+        _check_image_dimensions(*_webp_canvas_size(image_data))
+        header_data = image_data
+    else:
+        header_data = image_data[:_MAX_IMAGE_HEADER_BYTES]
+    with Image.open(BytesIO(header_data), formats=[image_format]) as image:
+        _check_image_dimensions(image.width, image.height)
+        return {"format": image_format, "mime_type": mime_type, "width": image.width, "height": image.height, "size_bytes": len(image_data)}
 
 
 def _sanitize_image_error(error: Exception, thread_data: ThreadDataState | None) -> str:
@@ -111,6 +162,9 @@ def _view_image(
     """Read an image file.
 
     Use this tool to read an image file and make it available for display.
+    Success includes format, MIME type, encoded pixel width/height and byte count.
+    Supports images up to 20 MiB and 40 million pixels; PNG/JPEG/GIF headers must
+    fit within 1 MiB. Dimensions are not adjusted for EXIF orientation.
 
     When to use the view_image tool:
     - When you need to view an image file.
@@ -274,6 +328,11 @@ def _view_image_authorized(runtime: Runtime, image_path: str, tool_call_id: str)
         )
     mime_type = detected_mime_type
 
+    try:
+        public_metadata = _image_public_metadata(image_data, mime_type)
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+        return Command(update={"messages": [ToolMessage("Error: Invalid image header or image metadata exceeds supported limits", tool_call_id=tool_call_id)]})
+
     image_metadata = {
         "mime_type": mime_type,
         "size": image_size,
@@ -285,7 +344,7 @@ def _view_image_authorized(runtime: Runtime, image_path: str, tool_call_id: str)
     new_viewed_images = {image_path: image_metadata}
 
     return Command(
-        update={"viewed_images": new_viewed_images, "messages": [ToolMessage("Successfully read image", tool_call_id=tool_call_id)]},
+        update={"viewed_images": new_viewed_images, "messages": [ToolMessage("Successfully read image\n" + json.dumps(public_metadata), tool_call_id=tool_call_id)]},
     )
 
 

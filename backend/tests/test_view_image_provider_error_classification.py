@@ -118,7 +118,7 @@ def test_http_404_replacement_sandbox_recovers_verified_host_copy(tmp_path, monk
         tool_call_id="tc-http-not-found",
     )
 
-    assert result.update["messages"][0].content == "Successfully read image"
+    assert result.update["messages"][0].content.startswith("Successfully read image\n")
     viewed = result.update["viewed_images"]["/mnt/user-data/outputs/plot.png"]
     assert viewed["sha256"] == hashlib.sha256(PNG_BYTES).hexdigest()
     assert "source_sandbox_id" not in viewed
