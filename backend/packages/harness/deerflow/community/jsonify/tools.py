@@ -122,6 +122,13 @@ async def _read_rows(settings: _JsonifySettings, args: _RowsArgs) -> dict[str, A
             )
             response.raise_for_status()
             page = _parse_page(response)
+            page_version = page.get("version")
+            if type(page_version) is not int:
+                raise ValueError("Jsonify returned a missing or invalid dataset version")
+            if version is None:
+                version = page_version
+            elif page_version != version:
+                raise ValueError("Jsonify returned a dataset version different from the pinned version")
             if not meta:
                 meta = {
                     "dataset": args.dataset,
@@ -130,8 +137,6 @@ async def _read_rows(settings: _JsonifySettings, args: _RowsArgs) -> dict[str, A
                     "version": page.get("version"),
                     "updated_at": page.get("updated_at"),
                 }
-            if version is None:
-                version = page.get("version")
             page_rows = [{k: v for k, v in row.items() if k not in _SYSTEM_COLUMNS} for row in page["rows"]]
             rows.extend(page_rows)
             has_more = bool(page.get("has_more"))
@@ -194,7 +199,8 @@ dataset_rows_tool = StructuredTool.from_function(
     description=(
         "Read rows from a maintained Jsonify dataset. Rows are the latest published output of a scheduled, "
         "self-repairing pipeline, so they are current without scraping. Pass the dataset name, optional exact-match "
-        "filters, optional columns and a row limit. Returns JSON with dataset metadata, version, updated_at, rows and a truncated flag that is true when more rows matched than were returned."
+        "filters, optional columns and a row limit. Returns JSON with dataset metadata, version, updated_at, rows and a truncated flag that is true when more rows matched than were returned. "
+        "Returns an error if a page omits an integer version or differs from the first page's version."
     ),
     args_schema=_RowsArgs,
 )

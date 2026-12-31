@@ -274,3 +274,60 @@ async def test_transport_error_omits_url():
         result = await dataset_rows_tool.ainvoke({"dataset": "pricing"})
 
     assert result == "Error: Could not reach Jsonify: ConnectError"
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("public_dns")
+@pytest.mark.parametrize("page_index", [0, 1])
+@pytest.mark.parametrize("bad_version", [None, True, False, "3", 3.0, [], {}])
+async def test_rejects_invalid_page_versions(page_index, bad_version):
+    from deerflow.community.jsonify.tools import dataset_rows_tool
+
+    pages = [dict(PAGE_ONE), dict(PAGE_TWO)]
+    pages[page_index]["version"] = bad_version
+    client = _client_with([_response(page) for page in pages])
+    with (
+        patch("deerflow.community.jsonify.tools.get_app_config", return_value=_config({"datasets": {"pricing": SERVE_URL}})),
+        patch("deerflow.community.jsonify.tools.httpx.AsyncClient", return_value=client),
+    ):
+        result = await dataset_rows_tool.ainvoke({"dataset": "pricing", "limit": 10})
+
+    assert result == "Error: Jsonify returned a missing or invalid dataset version"
+    assert client.get.call_count == page_index + 1
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("public_dns")
+@pytest.mark.parametrize("page_index", [0, 1])
+async def test_rejects_missing_page_version(page_index):
+    from deerflow.community.jsonify.tools import dataset_rows_tool
+
+    pages = [dict(PAGE_ONE), dict(PAGE_TWO)]
+    del pages[page_index]["version"]
+    client = _client_with([_response(page) for page in pages])
+    with (
+        patch("deerflow.community.jsonify.tools.get_app_config", return_value=_config({"datasets": {"pricing": SERVE_URL}})),
+        patch("deerflow.community.jsonify.tools.httpx.AsyncClient", return_value=client),
+    ):
+        result = await dataset_rows_tool.ainvoke({"dataset": "pricing", "limit": 10})
+
+    assert result == "Error: Jsonify returned a missing or invalid dataset version"
+    assert client.get.call_count == page_index + 1
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("public_dns")
+@pytest.mark.parametrize("rows", [[], [{"model": "different-version"}]])
+async def test_rejects_version_drift_before_returning_rows(rows):
+    from deerflow.community.jsonify.tools import dataset_rows_tool
+
+    client = _client_with([_response(PAGE_ONE), _response({**PAGE_TWO, "version": 4, "rows": rows})])
+    with (
+        patch("deerflow.community.jsonify.tools.get_app_config", return_value=_config({"datasets": {"pricing": SERVE_URL}})),
+        patch("deerflow.community.jsonify.tools.httpx.AsyncClient", return_value=client),
+    ):
+        result = await dataset_rows_tool.ainvoke({"dataset": "pricing", "limit": 3})
+
+    assert result == "Error: Jsonify returned a dataset version different from the pinned version"
+    assert client.get.call_count == 2
+    assert client.get.call_args.kwargs["params"]["version"] == 3
