@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from deerflow.mcp.tasks import ATTENTION_TASK_STATUSES, POLLABLE_TASK_STATUSES, TERMINAL_TASK_STATUSES
+from deerflow.mcp.tasks.models import TaskStatus
 from deerflow.persistence.mcp_tasks.model import McpTaskRow
 from deerflow.persistence.thread_meta.model import ThreadMetaRow
 from deerflow.utils.time import coerce_iso
@@ -167,6 +168,7 @@ class McpTaskRepository:
     @staticmethod
     def _row_to_dict(row: McpTaskRow, *, include_internal: bool = False) -> dict[str, Any]:
         data = row.to_dict()
+        data.pop("task_name_key", None)
         thread_incarnation = data.pop("thread_incarnation", None)
         if include_internal:
             data["_thread_incarnation"] = thread_incarnation
@@ -275,6 +277,7 @@ class McpTaskRepository:
         thread_incarnation: str | None,
         limit: int = 50,
         active_only: bool = False,
+        status: TaskStatus | None = None,
     ) -> list[dict[str, Any]]:
         stmt = select(McpTaskRow).where(
             McpTaskRow.thread_id == thread_id,
@@ -288,7 +291,36 @@ class McpTaskRepository:
         )
         if active_only:
             stmt = stmt.where(McpTaskRow.status.in_(_POLLABLE_STATUS_VALUES))
+        if status is not None:
+            stmt = stmt.where(McpTaskRow.status == TaskStatus(status).value)
         stmt = stmt.order_by(McpTaskRow.created_at.desc(), McpTaskRow.id.desc()).limit(limit)
+        async with self._sf() as session:
+            result = await session.execute(stmt)
+            return [self._row_to_dict(row) for row in result.scalars()]
+
+    async def find_active_matches(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        thread_incarnation: str | None,
+        task: str | None,
+    ) -> list[dict[str, Any]]:
+        """精确 ID 优先；名称先过滤，再最多读取两条以判断歧义。"""
+        if task:
+            exact = await self.get(task, user_id=user_id, thread_id=thread_id, thread_incarnation=thread_incarnation)
+            if exact is not None:
+                return [exact] if exact["status"] in _POLLABLE_STATUS_VALUES else []
+        stmt = select(McpTaskRow).where(
+            McpTaskRow.user_id == user_id,
+            McpTaskRow.thread_id == thread_id,
+            McpTaskRow.thread_incarnation.is_not_distinct_from(thread_incarnation),
+            _matches_current_thread_incarnation(user_id=user_id, thread_id=thread_id, thread_incarnation=thread_incarnation),
+            McpTaskRow.status.in_(_POLLABLE_STATUS_VALUES),
+        )
+        if task:
+            stmt = stmt.where(McpTaskRow.task_name_key == task.casefold().strip().encode("utf-8"))
+        stmt = stmt.limit(2)
         async with self._sf() as session:
             result = await session.execute(stmt)
             return [self._row_to_dict(row) for row in result.scalars()]

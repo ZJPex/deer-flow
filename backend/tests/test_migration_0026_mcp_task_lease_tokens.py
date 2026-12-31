@@ -1,10 +1,4 @@
-"""Migration tests for 0026_mcp_task_lease_tokens.
-
-Adds the nullable per-claim token columns ``McpTaskRepository`` uses to fence
-poll, cancel, and notification mutations to the exact claim generation. This
-file owns the chain-head pin, moved on from
-``test_migration_0025_repair_run_change_seq`` with this revision.
-"""
+"""验证 0026 的可空租约令牌；最新迁移测试负责固定链头。"""
 
 from __future__ import annotations
 
@@ -24,8 +18,11 @@ PREVIOUS = "0025_repair_run_change_seq"
 TOKEN_COLUMNS = {"lease_token", "notification_lease_token"}
 
 
-async def test_0026_is_the_chain_head():
-    assert bootstrap._get_head_revision() == REVISION
+async def test_0026_remains_in_the_revision_chain():
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory(str(bootstrap._MIGRATIONS_DIR))
+    assert script.get_revision(REVISION).down_revision == PREVIOUS
 
 
 async def test_0026_adds_nullable_claim_tokens_and_downgrades(tmp_path):
