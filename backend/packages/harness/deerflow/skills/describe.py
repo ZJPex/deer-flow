@@ -185,11 +185,19 @@ def build_skill_search_setup(
 # ── Rendering ────────────────────────────────────────────────────────────────
 
 
+_SKILL_SOURCE_LABELS = {
+    SkillCategory.PUBLIC: "[built-in]",
+    SkillCategory.CUSTOM: "[custom, editable]",
+    SkillCategory.INTEGRATION: "[integration, read-only]",
+    SkillCategory.LEGACY: "[legacy, read-only]",
+}
+
+
 def _render_skill_metadata(skills: list, container_base_path: str) -> str:
     """Render structured metadata for a list of matched skills."""
     blocks: list[str] = []
     for s in skills:
-        mutability = "[custom, editable]" if s.category == SkillCategory.CUSTOM else "[built-in]"
+        source_label = _SKILL_SOURCE_LABELS[s.category]
         # allowed-tools is compatibility metadata copied from other agent
         # frameworks; it never filters, grants, or denies tools in DeerFlow.
         # "(not declared)" only means the field was omitted; "(empty
@@ -203,7 +211,7 @@ def _render_skill_metadata(skills: list, container_base_path: str) -> str:
         description = html.escape(s.description, quote=False)
         tools = html.escape(tools_line, quote=False)
         loc = html.escape(location, quote=False)
-        blocks.append(f"## Skill: {name}\n- Description: {description} {mutability}\n- Allowed tools (compatibility metadata, not enforced): {tools}\n- Location: {loc}")
+        blocks.append(f"## Skill: {name}\n- Description: {description} {source_label}\n- Allowed tools (compatibility metadata, not enforced): {tools}\n- Location: {loc}")
     return "\n\n".join(blocks)
 
 

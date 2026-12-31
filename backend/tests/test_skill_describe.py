@@ -246,6 +246,32 @@ def test_describe_tool_returns_command_with_tool_message(catalog: SkillCatalog):
     assert "## Skill: data-analysis" in msg.content
 
 
+@pytest.mark.parametrize(
+    ("category", "expected_label"),
+    [
+        (SkillCategory.PUBLIC, "[built-in]"),
+        (SkillCategory.CUSTOM, "[custom, editable]"),
+        (SkillCategory.INTEGRATION, "[integration, read-only]"),
+        (SkillCategory.LEGACY, "[legacy, read-only]"),
+    ],
+)
+def test_describe_tool_labels_each_skill_source(category: SkillCategory, expected_label: str):
+    skill = _make_skill(f"{category.value}-skill", category=category)
+    tool = build_describe_skill_tool(SkillCatalog((skill,)))
+
+    result = tool.invoke(
+        {
+            "args": {"name": f"select:{skill.name}"},
+            "name": "describe_skill",
+            "type": "tool_call",
+            "id": "source-label",
+        },
+    )
+
+    content = result.update["messages"][0].content
+    assert f"- Description: A skill {expected_label}" in content.splitlines()
+
+
 def test_describe_tool_no_match(catalog: SkillCatalog):
     tool = build_describe_skill_tool(catalog)
     result = tool.invoke(
