@@ -112,6 +112,39 @@ def test_provider_adapters_share_contract_without_inventing_pages() -> None:
     assert light({"chunks": [{"content": "text without attribution"}]}).hits[0].source is None
 
 
+def test_ragflow_optional_similarity_failures_preserve_evidence_order() -> None:
+    from deerflow.community.ragflow.formatting import normalize_retrieval_result
+
+    cases = [
+        ("positive overflow", 10**400, None),
+        ("negative overflow", -(10**400), None),
+        ("finite", 0.75, 0.75),
+        ("nan", float("nan"), None),
+        ("positive infinity", float("inf"), None),
+        ("negative infinity", float("-inf"), None),
+        ("invalid string", "not-a-score", None),
+        ("boolean", True, None),
+    ]
+    result = normalize_retrieval_result(
+        {
+            "chunks": [
+                {
+                    "content": f"Evidence {label}",
+                    "document_keyword": f"{index}.txt",
+                    "dataset_id": "kb",
+                    "similarity": similarity,
+                }
+                for index, (label, similarity, _) in enumerate(cases)
+            ]
+        },
+        dataset_names_by_id={"kb": "Knowledge"},
+    )
+
+    assert [hit.content for hit in result.hits] == [f"Evidence {label}" for label, _, _ in cases]
+    assert [hit.score for hit in result.hits] == [expected for _, _, expected in cases]
+    assert [hit.source.title if hit.source is not None else None for hit in result.hits] == [f"{index}.txt" for index in range(len(cases))]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("provider", ["ragflow", "lightrag"])
 async def test_real_tool_message_carries_redacted_evidence(monkeypatch, provider) -> None:
