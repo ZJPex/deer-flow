@@ -153,6 +153,16 @@ class TestWriteGate:
         handler.assert_not_called()
         assert result.status == "error"
 
+    def test_batch_str_replace_without_read_blocked(self):
+        mw = _middleware({self.PATH: "v1"})
+        request = _make_request("str_replace", {"description": "d", "path": self.PATH, "edits": [{"old_str": "v1", "new_str": "v2"}]})
+        handler = MagicMock()
+
+        result = mw.wrap_tool_call(request, handler)
+
+        handler.assert_not_called()
+        assert result.status == "error"
+
     def test_str_replace_missing_file_passes_through(self):
         mw = _middleware({})
         request = _make_request("str_replace", {"description": "d", "path": self.PATH, "old_str": "a", "new_str": "b"})
@@ -168,6 +178,28 @@ class TestWriteGate:
         result = mw.wrap_tool_call(request, handler)
         handler.assert_called_once()
         assert result.status != "error"
+
+    def test_fresh_mark_allows_batch_str_replace(self):
+        mw = _middleware({self.PATH: "v1"})
+        messages = [_read_marked_message(self.PATH, "v1")]
+        request = _make_request("str_replace", {"description": "d", "path": self.PATH, "edits": [{"old_str": "v1", "new_str": "v2"}]}, messages)
+        handler = MagicMock(return_value=ToolMessage(content="OK", tool_call_id="call-1", name="str_replace"))
+
+        result = mw.wrap_tool_call(request, handler)
+
+        handler.assert_called_once()
+        assert result.status != "error"
+
+    def test_stale_mark_blocks_batch_str_replace(self):
+        mw = _middleware({self.PATH: "v2"})
+        messages = [_read_marked_message(self.PATH, "v1")]
+        request = _make_request("str_replace", {"description": "d", "path": self.PATH, "edits": [{"old_str": "v2", "new_str": "v3"}]}, messages)
+        handler = MagicMock()
+
+        result = mw.wrap_tool_call(request, handler)
+
+        handler.assert_not_called()
+        assert result.status == "error"
 
     def test_stale_mark_after_modification_blocked(self):
         mw = _middleware({self.PATH: "v2"})  # file changed since the read of v1

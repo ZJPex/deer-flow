@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from langchain.tools import tool
 
@@ -3499,29 +3500,115 @@ def _match_line_endings(content: str, old_str: str, new_str: str) -> tuple[str, 
     return old_str, new_str
 
 
+class StrReplaceEdit(TypedDict):
+    old_str: str
+    new_str: str
+    replace_all: NotRequired[bool]
+
+
+_PlannedStrReplace = tuple[int, int, str, int]
+
+
+def _find_non_overlapping_matches(content: str, old_str: str) -> list[tuple[int, int]]:
+    matches: list[tuple[int, int]] = []
+    start = 0
+    while True:
+        match_start = content.find(old_str, start)
+        if match_start < 0:
+            return matches
+        match_end = match_start + len(old_str)
+        matches.append((match_start, match_end))
+        start = match_end
+
+
+def _preflight_str_replace_edits(
+    content: str,
+    edits: list[StrReplaceEdit],
+    requested_path: str,
+) -> tuple[str | None, str | None]:
+    """Build one replacement from edits matched against the same snapshot."""
+    planned: list[_PlannedStrReplace] = []
+    for edit_number, edit in enumerate(edits, start=1):
+        if not isinstance(edit, dict):
+            return None, f"Error: Edit {edit_number} must be an object with old_str and new_str."
+        old_str = edit.get("old_str")
+        new_str = edit.get("new_str")
+        replace_all = edit.get("replace_all", False)
+        if not isinstance(old_str, str) or not isinstance(new_str, str):
+            return None, f"Error: Edit {edit_number} must provide string old_str and new_str values."
+        if not isinstance(replace_all, bool):
+            return None, f"Error: Edit {edit_number} replace_all must be a boolean."
+        if not old_str:
+            # Keep the legacy no-op contract: an empty old_str must not insert
+            # the replacement at every character boundary.
+            continue
+
+        old_str, new_str = _match_line_endings(content, old_str, new_str)
+        matches = _find_non_overlapping_matches(content, old_str)
+        if not matches:
+            return None, f"Error: Edit {edit_number} string to replace not found in file: {requested_path}"
+        if not replace_all and len(matches) != 1:
+            return None, (f"Error: Edit {edit_number} expected old_str to match exactly once, but found {len(matches)} matches in file: {requested_path}. Use replace_all=true for this edit or provide more context.")
+
+        selected_matches = matches if replace_all else matches[:1]
+        planned.extend((start, end, new_str, edit_number) for start, end in selected_matches)
+
+    planned.sort(key=lambda replacement: (replacement[0], replacement[1], replacement[3]))
+    for previous, current in zip(planned, planned[1:]):
+        if current[0] < previous[1]:
+            return None, f"Error: Edits {previous[3]} and {current[3]} overlap in file: {requested_path}"
+
+    if not planned:
+        return None, None
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end, replacement, _edit_number in planned:
+        parts.append(content[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(content[cursor:])
+    return "".join(parts), None
+
+
 @tool("str_replace", parse_docstring=True)
 def str_replace_tool(
     runtime: Runtime,
     path: str,
-    old_str: str,
-    new_str: str,
+    old_str: str | None = None,
+    new_str: str | None = None,
     description: str = "",
     replace_all: bool = False,
+    edits: list[StrReplaceEdit] | None = None,
 ) -> str:
     """Replace a substring in a file with another substring.
     If `replace_all` is False (default), the substring to replace must appear **exactly once** in the file.
+
+    When `edits` is provided, every item is matched against the same file
+    snapshot and all matches must be non-overlapping. Validation finishes
+    before one provider write is attempted, so a validation error writes
+    nothing. This is not a cross-file or provider-level transaction.
 
     READ-BEFORE-WRITE (issue #3857): you must have read the file's CURRENT
     version with read_file first; any write invalidates earlier reads.
 
     Args:
         path: The **absolute** path to the file to replace the substring in.
-        old_str: The substring to replace.
-        new_str: The new substring.
+        old_str: The substring to replace. Omit when using `edits`.
+        new_str: The new substring. Omit when using `edits`.
         description: Optional short explanation of this replacement shown in the UI.
-        replace_all: Whether to replace all occurrences of the substring. If False, only the first occurrence will be replaced. Default is False.
+        replace_all: Whether a legacy single edit replaces all occurrences. If False, only the first occurrence is replaced. Do not use with `edits`.
+        edits: A non-empty array of edits with `old_str`, `new_str`, and optional `replace_all`. A batch item without `replace_all` must match exactly once.
     """
     try:
+        if edits is not None:
+            if old_str is not None or new_str is not None or replace_all:
+                return "Error: provide either edits or old_str/new_str, not both."
+            if not isinstance(edits, list) or not edits:
+                return "Error: edits must be a non-empty array."
+        elif old_str is None or new_str is None:
+            return "Error: str_replace requires both old_str and new_str when edits is not provided."
+
         sandbox = ensure_sandbox_initialized(runtime)
         ensure_thread_directories_exist(runtime)
         requested_path = path
@@ -3533,18 +3620,26 @@ def str_replace_tool(
             # Custom mount paths are resolved by LocalSandbox._resolve_path()
         with get_file_operation_lock(sandbox, path):
             content = sandbox.read_file(path)
-            if not old_str:
+            if edits is not None:
+                batch_content, batch_error = _preflight_str_replace_edits(content, edits, requested_path)
+                if batch_error is not None:
+                    return batch_error
+                if batch_content is None:
+                    return "OK"
+                sandbox.write_file(path, batch_content)
+            elif not old_str:
                 # A no-op edit. str.replace("", new_str) would insert new_str at
                 # every character boundary, so this cannot fall through.
                 return "OK"
-            old_str, new_str = _match_line_endings(content, old_str, new_str)
-            if not content or old_str not in content:
-                return f"Error: String to replace not found in file: {requested_path}"
-            if replace_all:
-                content = content.replace(old_str, new_str)
             else:
-                content = content.replace(old_str, new_str, 1)
-            sandbox.write_file(path, content)
+                old_str, new_str = _match_line_endings(content, old_str, new_str)
+                if not content or old_str not in content:
+                    return f"Error: String to replace not found in file: {requested_path}"
+                if replace_all:
+                    content = content.replace(old_str, new_str)
+                else:
+                    content = content.replace(old_str, new_str, 1)
+                sandbox.write_file(path, content)
         return "OK"
     except SandboxError as e:
         return f"Error: {e}"
@@ -3559,10 +3654,11 @@ def str_replace_tool(
 async def _str_replace_tool_async(
     runtime: Runtime,
     path: str,
-    old_str: str,
-    new_str: str,
+    old_str: str | None = None,
+    new_str: str | None = None,
     description: str = "",
     replace_all: bool = False,
+    edits: list[StrReplaceEdit] | None = None,
 ) -> str:
     return await _run_sync_tool_after_async_sandbox_init(
         str_replace_tool.func,
@@ -3572,6 +3668,7 @@ async def _str_replace_tool_async(
         new_str,
         description,
         replace_all,
+        edits,
     )
 
 

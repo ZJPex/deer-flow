@@ -59,6 +59,14 @@ _TOOL_CASES = [
     (read_file_tool, {"description": "read", "path": "/tmp/x"}),
     (write_file_tool, {"description": "write", "path": "/tmp/x", "content": "hi"}),
     (str_replace_tool, {"description": "replace", "path": "/tmp/x", "old_str": "a", "new_str": "b"}),
+    (
+        str_replace_tool,
+        {
+            "description": "batch replace",
+            "path": "/tmp/x",
+            "edits": [{"old_str": "a", "new_str": "b", "replace_all": True}],
+        },
+    ),
     (list_uploaded_files, {"include_outline": False, "max_results": 20}),
     (present_file_tool, {"filepaths": ["/tmp/x"], "tool_call_id": "call-1"}),
     (view_image_tool, {"image_path": "/tmp/img.png", "tool_call_id": "call-1"}),
@@ -98,8 +106,8 @@ _SANDBOX_TOOL_CASES = [
     (
         str_replace_tool,
         {"path": "/tmp/x", "old_str": "a", "new_str": "b"},
-        ("path", "old_str", "new_str"),
-        ("path", "old_str", "new_str", "description", "replace_all"),
+        ("path",),
+        ("path", "old_str", "new_str", "description", "replace_all", "edits"),
     ),
 ]
 
@@ -143,7 +151,16 @@ _SANDBOX_TOOL_FORWARDING_CASES = [
             "description": "description",
             "replace_all": True,
         },
-        ("/path", "old", "new", "description", True),
+        ("/path", "old", "new", "description", True, None),
+    ),
+    (
+        str_replace_tool,
+        {
+            "path": "/path",
+            "description": "description",
+            "edits": [{"old_str": "old", "new_str": "new"}],
+        },
+        ("/path", None, None, "description", False, [{"old_str": "old", "new_str": "new"}]),
     ),
 ]
 
@@ -183,6 +200,16 @@ def test_write_file_append_is_discoverable_in_tool_schema() -> None:
     assert append_field.default is False
     assert append_field.description
     assert "append" in append_field.description
+
+
+def test_str_replace_batch_schema_exposes_nested_edit_contract() -> None:
+    """The model can discover both required edit strings and optional batch replacement."""
+    parameters = convert_to_openai_tool(str_replace_tool)["function"]["parameters"]
+    edit_schema = parameters["properties"]["edits"]["anyOf"][0]["items"]
+
+    assert parameters["required"] == ["path"]
+    assert edit_schema["required"] == ["old_str", "new_str"]
+    assert list(edit_schema["properties"]) == ["old_str", "new_str", "replace_all"]
 
 
 @pytest.mark.parametrize(
