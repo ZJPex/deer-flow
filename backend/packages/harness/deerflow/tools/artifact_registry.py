@@ -66,6 +66,7 @@ _REF_CLOSING_DELIMITERS = {")": "(", "]": "[", "}": "{", "）": "（", "】": "�
 # out the render budget; other schemes are equally unresolvable downstream.
 
 _ARTIFACT_RENDER_CHAR_BUDGET = 3000
+_ARTIFACT_DISPLAY_NAME_MAX_CHARS = 128
 _STRUCTURED_DATA_MAX_BYTES = 4096
 _STRUCTURED_MAX_NODES = 1024
 _STRUCTURED_MAX_DEPTH = 32
@@ -501,7 +502,12 @@ def render_artifact_registry(entries: list[ArtifactEntry], *, max_chars: int = _
     for entry in reversed(entries):
         handle = escape(entry.get("handle", ""))
         artifact_type = escape(entry.get("artifact_type", ""))
-        display_name = escape(entry.get("display_name", ""))
+        display_name = entry.get("display_name", "")
+        # Bound the label before escaping so entities stay intact and a long
+        # resource name cannot consume the entire registry projection budget.
+        if len(display_name) > _ARTIFACT_DISPLAY_NAME_MAX_CHARS:
+            display_name = display_name[: _ARTIFACT_DISPLAY_NAME_MAX_CHARS - 3] + "..."
+        display_name = escape(display_name)
         consumed = bool(entry.get("consumed_by"))
         status = "consumed" if consumed else "available"
         mime = entry.get("mime_type")
