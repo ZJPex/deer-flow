@@ -141,6 +141,7 @@ async def _read_rows(settings: _JsonifySettings, args: _RowsArgs) -> dict[str, A
                 break
             # Stop on an empty page or a cursor that does not advance, so a misbehaving endpoint cannot spin the loop.
             if not has_more or not page_rows or not isinstance(next_offset, int) or next_offset <= offset:
+                truncated = has_more
                 break
             offset = next_offset
 
@@ -194,7 +195,8 @@ dataset_rows_tool = StructuredTool.from_function(
     description=(
         "Read rows from a maintained Jsonify dataset. Rows are the latest published output of a scheduled, "
         "self-repairing pipeline, so they are current without scraping. Pass the dataset name, optional exact-match "
-        "filters, optional columns and a row limit. Returns JSON with dataset metadata, version, updated_at, rows and a truncated flag that is true when more rows matched than were returned."
+        "filters, optional columns and a row limit. Returns JSON with dataset metadata, version, updated_at, rows and a truncated flag. "
+        "The flag is true when rows are clipped or the endpoint reports more rows, including when an empty page or invalid cursor stops pagination."
     ),
     args_schema=_RowsArgs,
 )

@@ -68,6 +68,7 @@ async def test_reads_pages_strips_system_columns_and_pins_version():
 
     assert result["dataset_name"] == "LLM API pricing"
     assert result["row_count"] == 3
+    assert result["truncated"] is False
     assert result["rows"][0] == {"_row_id": "r1", "provider": "Anthropic", "model": "a"}
     first = client.get.call_args_list[0].kwargs["params"]
     second = client.get.call_args_list[1].kwargs["params"]
@@ -194,6 +195,8 @@ async def test_complete_read_is_not_truncated():
     "page",
     [
         {**PAGE_ONE, "next_offset": 0},
+        {**PAGE_ONE, "next_offset": -1},
+        {**PAGE_ONE, "next_offset": None},
         {**PAGE_ONE, "next_offset": "2"},
         {**PAGE_ONE, "rows": []},
     ],
@@ -210,6 +213,7 @@ async def test_stops_when_cursor_does_not_advance_or_page_is_empty(page):
 
     assert client.get.call_count == 1
     assert result["row_count"] == len(page["rows"])
+    assert result["truncated"] is True
 
 
 @pytest.mark.anyio
