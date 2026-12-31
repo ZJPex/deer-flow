@@ -44,6 +44,7 @@ from deerflow.subagents.executor import (
     request_cancel_background_task,
     run_on_isolated_subagent_loop,
 )
+from deerflow.subagents.report_contract import render_acceptance_criteria_feedback
 from deerflow.subagents.status_contract import (
     SubagentStatusValue,
     SubagentStopReasonValue,
@@ -708,12 +709,16 @@ def _task_result_command(
     receipt_verdict: dict | None = None,
     acceptance_verdict: dict | None = None,
     knowledge_sources: list[dict] | None = None,
+    acceptance_criteria: list[str] | None = None,
 ) -> Command:
     content, metadata_error = format_subagent_result_message(status, result=result, error=error, stop_reason=stop_reason)
     if acceptance_verdict is not None:
         # RFC #4651 PR4: the rendered checklist rides the model-visible result
         # text; metadata carries the structured verdict for the ledger/judge.
         content = f"{content}\n\n{render_acceptance_section(acceptance_verdict)}"
+    admission_feedback = render_acceptance_criteria_feedback(acceptance_criteria)
+    if admission_feedback:
+        content = f"{content}\n\n{admission_feedback}"
     artifact = cited_source_artifact(source_messages or [], content, include_omissions=True)
     if knowledge_sources:
         from deerflow.knowledge.sources import forward_sources
@@ -849,7 +854,9 @@ async def task_tool(
         acceptance_criteria: Optional list of completion requirements, handed to
             the subagent as untrusted data appended to its task input (never as
             system-prompt authority) and addressed one by one in its final
-            report. Attach them when
+            report. Completion feedback reports omitted counts and one-based
+            truncated input indices when the 20-entry / 500-character budgets
+            discard text. Attach them when
             the outcome is objectively checkable; prefer the canonical forms
             `file:<path> exists`, `file:<path> non-empty`, `file_written:<path>`,
             and `tests_passed:<command>` — these are checked deterministically
@@ -1223,6 +1230,7 @@ async def task_tool(
                     tool_call_id=tool_call_id,
                     status="completed",
                     result=result.result,
+                    acceptance_criteria=acceptance_criteria,
                     stop_reason=result.stop_reason,
                     model_name=effective_model,
                     usage=usage,
