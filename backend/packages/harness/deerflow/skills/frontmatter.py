@@ -26,6 +26,19 @@ ALLOWED_FRONTMATTER_PROPERTIES = {
     "author",
 }
 
+MAX_ARGUMENT_HINT_CHARS = 256
+
+
+def normalize_argument_hint(raw: object) -> str | None:
+    """Return a bounded single-line usage hint, ignoring malformed metadata."""
+    if not isinstance(raw, str):
+        return None
+    hint = " ".join(raw.split())
+    if len(hint) > MAX_ARGUMENT_HINT_CHARS:
+        hint = hint[: MAX_ARGUMENT_HINT_CHARS - 1] + "…"
+    return hint or None
+
+
 # `\ufeff` is the UTF-8 byte-order mark that Windows Notepad and PowerShell's
 # `Set-Content -Encoding UTF8` prepend to a saved file. It is consumed by the match, so
 # neither the front matter nor the body carries it downstream.

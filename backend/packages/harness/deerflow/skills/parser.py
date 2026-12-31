@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 from .diagnostics import SkillLoadDiagnostic, yaml_load_diagnostic
-from .frontmatter import _FRONTMATTER_RE
+from .frontmatter import _FRONTMATTER_RE, normalize_argument_hint
 from .types import SKILL_MD_FILE, SecretRequirement, Skill, SkillCategory
 
 logger = logging.getLogger(__name__)
@@ -291,6 +291,7 @@ def parse_skill_file(skill_file: Path, category: SkillCategory, relative_path: P
             enabled=True,  # Actual state comes from the extensions config file.
             required_secrets=required_secrets,
             secrets_autonomous=secrets_autonomous,
+            argument_hint=normalize_argument_hint(metadata.get("argument-hint")),
         )
 
     except Exception:

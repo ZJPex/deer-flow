@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 from deerflow.constants import DEFAULT_SKILLS_CONTAINER_PATH
 from deerflow.skills.catalog import SkillCatalog
+from deerflow.skills.frontmatter import normalize_argument_hint
 from deerflow.skills.types import SkillCategory
 
 logger = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ def build_describe_skill_tool(
         Skills appear by name in <skill_index> in the system prompt.  Until
         fetched, only the name is known.  This tool matches a query against
         installed skills and returns their full metadata — description, allowed
-        tools, and file location — so you can decide whether to load the
+        tools, optional argument hint, and file location — so you can decide whether to load the
         SKILL.md via read_file.
 
         Query forms:
@@ -203,7 +204,10 @@ def _render_skill_metadata(skills: list, container_base_path: str) -> str:
         description = html.escape(s.description, quote=False)
         tools = html.escape(tools_line, quote=False)
         loc = html.escape(location, quote=False)
-        blocks.append(f"## Skill: {name}\n- Description: {description} {mutability}\n- Allowed tools (compatibility metadata, not enforced): {tools}\n- Location: {loc}")
+        # Hints are untrusted display metadata, never executable arguments.
+        hint = normalize_argument_hint(s.argument_hint)
+        hint_line = f"\n- Argument hint: {html.escape(hint, quote=False)}" if hint else ""
+        blocks.append(f"## Skill: {name}\n- Description: {description} {mutability}\n- Allowed tools (compatibility metadata, not enforced): {tools}{hint_line}\n- Location: {loc}")
     return "\n\n".join(blocks)
 
 

@@ -55,6 +55,7 @@ class Skill:
     # autonomous model load (skill_context), or only on explicit /slash
     # activation. Frontmatter: ``secrets-autonomous`` (default true).
     secrets_autonomous: bool = True
+    argument_hint: str | None = None
 
     @property
     def skill_path(self) -> str:
