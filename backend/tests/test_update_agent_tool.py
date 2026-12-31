@@ -23,6 +23,69 @@ from deerflow.tools.builtins.update_agent_tool import update_agent
 DEFAULT_USER = "test-user-autouse"  # matches the autouse fixture in tests/conftest.py
 
 
+def test_update_agent_dry_run_has_no_writes_or_sensitive_output(tmp_path, patched_paths, stub_app_config):
+    seeded = _seed_agent(tmp_path, github={"installation_id": 12345})
+    cfg_path = seeded / "config.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg.update(tool_groups=["knowledge"], knowledge_scope={"version": 1, "mode": "selected", "dataset_ids": ["private-dataset"]})
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in seeded.iterdir()}
+    args = dict(description="secret description", skills=[], model="m1", tool_groups=[], soul="secret soul")
+    with patch("deerflow.persistence.agents.file.FileAgentStore.update", side_effect=AssertionError("preview wrote storage")):
+        result = update_agent.func(runtime=_runtime(), dry_run=True, **args)
+    content = result.update["messages"][0].content
+    for field in ("description", "skills", "model", "tool_groups", "soul", "knowledge_scope"):
+        assert field in content
+    assert "No changes were saved" in content
+    assert "clear" in content
+    for secret in ("secret description", "secret soul", "private-dataset", "12345"):
+        assert secret not in content
+    assert {p.name: p.read_bytes() for p in seeded.iterdir()} == before
+    update_agent.func(runtime=_runtime(), **args)
+    saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert saved["description"] == "secret description"
+    assert saved["knowledge_scope"] is None
+    assert saved["github"] == {"installation_id": 12345}
+    assert (seeded / "SOUL.md").read_text(encoding="utf-8") == "secret soul"
+
+
+@pytest.mark.parametrize(
+    "args,context",
+    [
+        ({}, {"agent_name": "test-agent"}),
+        ({"soul": " "}, {"agent_name": "test-agent"}),
+        ({"description": "new"}, {}),
+        ({"description": "new"}, {"agent_name": "../invalid"}),
+        ({"description": "new"}, {"agent_name": "missing"}),
+        ({"model": "unknown"}, {"agent_name": "test-agent"}),
+        ({"description": "new"}, {"agent_name": "test-agent", "channel_name": "github"}),
+    ],
+)
+def test_update_agent_dry_run_preserves_validation(tmp_path, patched_paths, stub_app_config, args, context):
+    _seed_agent(tmp_path)
+    runtime = _DummyRuntime(context=context, tool_call_id="preview-validation")
+    normal = update_agent.func(runtime=runtime, **args).update["messages"][0]
+    preview = update_agent.func(runtime=runtime, dry_run=True, **args).update["messages"][0]
+    assert preview.status == normal.status == "error"
+    assert preview.content == normal.content
+
+
+def test_update_agent_dry_run_noop_and_schema(tmp_path, patched_paths):
+    _seed_agent(tmp_path)
+    assert update_agent.args["dry_run"]["default"] is False
+    result = update_agent.invoke({"runtime": _tool_runtime(), "description": "old desc", "dry_run": True})
+    assert "No fields would change" in result.update["messages"][0].content
+
+
+def test_update_agent_preview_unreadable_config_does_not_echo_values(patched_paths):
+    with patch("deerflow.tools.builtins.update_agent_tool.load_agent_config", side_effect=ValueError("secret config value")):
+        result = update_agent.func(runtime=_runtime(), description="new", dry_run=True)
+    message = result.update["messages"][0]
+    assert message.status == "error"
+    assert "unreadable config" in message.content
+    assert "secret config value" not in message.content
+
+
 class _DummyRuntime(SimpleNamespace):
     context: dict
     tool_call_id: str

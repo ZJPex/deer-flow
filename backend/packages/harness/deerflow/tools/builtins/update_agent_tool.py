@@ -82,6 +82,7 @@ def update_agent(
     skills: OptionalStringList = None,
     tool_groups: OptionalStringList = None,
     model: OptionalText = None,
+    dry_run: bool = False,
 ) -> Command:
     """Persist updates to the current custom agent's SOUL.md and config.yaml.
 
@@ -100,12 +101,18 @@ def update_agent(
     Changing ``tool_groups`` to a list without ``knowledge`` also clears the
     saved default knowledge selection, so subsequent turns remain usable.
 
+    Pass ``dry_run=True`` to validate and preview the affected field names
+    without saving anything. Values and SOUL content are not returned. This
+    is advisory, not a reservation: a later update validates the current state
+    again. A supplied SOUL is reported as a replacement, not a content diff.
+
     Args:
         soul: Optional full replacement SOUL.md content.
         description: Optional new one-line description.
         skills: Optional skill whitelist. ``[]`` = no skills, omit = unchanged.
         tool_groups: Optional tool-group whitelist. ``[]`` = empty, omit = unchanged.
         model: Optional model override (must match a configured model name).
+        dry_run: Validate and preview changes without writing to the agent store.
 
     Returns:
         Command with a ToolMessage describing the result. Changes take effect
@@ -178,6 +185,8 @@ def update_agent(
     except FileNotFoundError:
         return _err(f"Agent '{agent_name}' does not exist for the current user. Use setup_agent to create a new agent first.")
     except ValueError as e:
+        if dry_run:
+            return _err(f"Agent '{agent_name}' has an unreadable config; preview is unavailable.")
         return _err(f"Agent '{agent_name}' has an unreadable config: {e}")
 
     if existing_cfg is None:
@@ -244,6 +253,21 @@ def update_agent(
     config_changed = bool({"description", "model", "tool_groups", "skills"} & set(updated_fields))
     if soul is not None:
         updated_fields.append("soul")
+
+    if dry_run:
+        summary = f"Would update: {', '.join(updated_fields)}." if updated_fields else "No fields would change."
+        if "knowledge_scope" in updated_fields:
+            summary += " This would clear the saved default knowledge selection."
+        return Command(
+            update={
+                "messages": [
+                    ToolMessage(
+                        content=f"Preview for agent '{agent_name}': {summary} No changes were saved. A later update revalidates the current state.",
+                        tool_call_id=tool_call_id,
+                    )
+                ]
+            }
+        )
 
     # Persist config (when a managed field changed) and/or soul through the
     # store. The db backend commits both in one transaction; the file backend

@@ -9,6 +9,7 @@ signature the GitHub registry keys its cache off.
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -42,6 +43,23 @@ def test_create_and_get_round_trips_config_and_soul(store):
     assert cfg.description == "reviews code"
     assert cfg.model == "gpt-x"
     assert store.get_soul("reviewer", user_id="u1") == "You review."
+
+
+def test_update_agent_preview_keeps_sql_rows_and_owner_boundary(store):
+    from deerflow.tools.builtins.update_agent_tool import update_agent
+
+    store.create("reviewer", {"name": "reviewer", "description": "private"}, "private soul", user_id="u1")
+    runtime = SimpleNamespace(context={"agent_name": "reviewer", "user_id": "u1"}, tool_call_id="preview")
+    with mock.patch("deerflow.tools.builtins.update_agent_tool.get_agent_store", return_value=store), mock.patch("deerflow.persistence.agents.get_agent_store", return_value=store):
+        with mock.patch.object(store, "update", side_effect=AssertionError("preview wrote SQL")):
+            result = update_agent.func(runtime=runtime, description="new", soul="new soul", dry_run=True)
+            assert "Would update: description, soul" in result.update["messages"][0].content
+            runtime.context["user_id"] = "u2"
+            denied = update_agent.func(runtime=runtime, description="new", dry_run=True)
+            assert denied.update["messages"][0].status == "error"
+        assert store.get("reviewer", user_id="u1").description == "private"
+        assert store.get_soul("reviewer", user_id="u1") == "private soul"
+        assert not store.exists("reviewer", user_id="u2")
 
 
 def test_display_name_is_config_data_not_storage_identity(store):
