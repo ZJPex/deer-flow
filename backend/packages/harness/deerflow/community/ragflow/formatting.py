@@ -24,7 +24,9 @@ def normalize_retrieval_result(result: Mapping[str, Any], *, dataset_names_by_id
         content = chunk["content"].strip()
         if not content:
             continue
-        title = chunk.get("document_keyword") or names.get(str(chunk.get("document_id")))
+        title = chunk.get("document_keyword")
+        if not isinstance(title, str) or not title.strip():
+            title = names.get(str(chunk.get("document_id")))
         source = None
         if isinstance(title, str) and title.strip():
             source = KnowledgeSource(provider="ragflow", title=title.strip()[:500], excerpt=content[:100_000], dataset_name=dataset_names_by_id.get(str(chunk.get("dataset_id"))))
